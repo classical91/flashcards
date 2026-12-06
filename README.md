@@ -175,7 +175,9 @@ Every tie falls to the local device, so repeated merges converge.
 Version 1 snapshots are read and upgraded, and the server still accepts them,
 so a device that has not been reloaded keeps syncing.
 
-New installs generate a private sync key on first use and store it in the browser. Use the same key on another browser or device to load the same cloud library. If `VITE_FLASHCARDS_SYNC_KEY` is explicitly set at build time, that configured key is used for new installs that do not already have a saved key.
+New installs generate a private sync key on first use and store it in the browser. Use the same key on another browser or device to load the same cloud library.
+
+There is no build-time sync key. The client used to read `VITE_FLASHCARDS_SYNC_KEY`, but Vite writes every `VITE_*` value into the public JavaScript bundle, so that key — and read/write access to its library — was visible to anyone who opened the site. The variable is now ignored (the build prints a warning if it is still set). Devices that already saved a key keep it; to put a new device on a shared library, paste its key into the Sync panel.
 
 There are no user accounts or per-user permissions. Anyone with a sync key can access or edit that cloud library, so keep private keys private and rotate to a new key if one is shared accidentally.
 
@@ -189,7 +191,7 @@ So creating a library requires a key that came from the generator (the `fc_` pre
 - A library that already exists keeps saving under whatever key it has, including keys predating this rule. Nobody is stranded.
 - Typing a key that has no library yet is refused with a message pointing at **New key**.
 
-Set `ALLOW_CUSTOM_LIBRARY_IDS=true` on the server if you deliberately want new libraries under hand-picked ids — for example when seeding installs onto a shared `VITE_FLASHCARDS_SYNC_KEY`.
+Set `ALLOW_CUSTOM_LIBRARY_IDS=true` on the server if you deliberately want new libraries under hand-picked ids.
 
 For durable cross-device storage, configure `DATABASE_URL` for the Node server. Without it, the API uses process memory, which works across browsers while the server is running but is lost when the server restarts.
 
@@ -326,13 +328,11 @@ included.
 | `ALLOW_MEMORY_STORAGE`     | No                | Set to `true` to allow in-memory fallback even when `NODE_ENV=production`. Useful for local staging runs without a database.                                                                                                                                                                   |
 | `ADMIN_TOKEN`              | No                | Strong admin password and bearer token. Enables `/admin`, the library directory API, and confirmed deletion. When unset, all admin API routes return 404.                                                                                                                                      |
 | `ADMIN_USERNAME`           | No                | Username for `/admin`. Defaults to `admin`.                                                                                                                                                                                                                                                    |
-| `ALLOW_CUSTOM_LIBRARY_IDS` | No                | Set to `true` to let a **new** cloud library be created under any well-formed id instead of only a generated `fc_…` key. Needed when seeding installs onto a hand-picked `VITE_FLASHCARDS_SYNC_KEY`. Leave unset otherwise — it re-opens the guessable-key problem described under Cloud Sync. |
+| `ALLOW_CUSTOM_LIBRARY_IDS` | No                | Set to `true` to let a **new** cloud library be created under any well-formed id instead of only a generated `fc_…` key. Leave unset otherwise — it re-opens the guessable-key problem described under Cloud Sync. |
 
 ### Client (Vite build-time)
 
-| Variable                   | Required | Description                                                                                                                                                                                                                                   |
-| -------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VITE_FLASHCARDS_SYNC_KEY` | No       | Optional sync key baked into the client bundle for deployments that intentionally start new installs on the same library. When unset, each new browser generates and stores a private sync key. Existing saved valid sync keys are preserved. |
+None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything set at build time ends up in the public bundle.
 
 ## Deployment Notes
 

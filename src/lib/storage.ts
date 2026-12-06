@@ -6,7 +6,6 @@ import { parseReviews } from "./srs";
 import {
   ACCENT_COLORS,
   ACCENT_STORAGE_KEY,
-  BUILD_SYNC_KEY,
   CARD_LIST_LAYOUTS,
   CARD_LIST_LAYOUT_STORAGE_KEY,
   CardListLayout,
@@ -33,7 +32,7 @@ import {
   cloneSections,
 } from "./deckUtils";
 import { DailyCardRef, parseDailyCard } from "./dailyCard";
-import { createSyncKey, getBuildSyncKey, isSyncKeyValid } from "./sync";
+import { createSyncKey, isSyncKeyValid } from "./sync";
 import { AccentColor, DeckLastViewed, RecentDeckEntry, Theme } from "./types";
 
 /**
@@ -170,24 +169,39 @@ export const loadSelectedDeckId = () => {
   return cachedSanitizeResult?.deckIdMap.get(saved) ?? saved;
 };
 
+/**
+ * The sync key this device uses: the one saved in this browser, or a freshly
+ * generated one.
+ *
+ * There is deliberately no build-time key. Anything Vite reads from
+ * `import.meta.env` is written into the public JavaScript bundle, so a key
+ * configured at build time would be readable — and the library behind it
+ * writable — by every visitor. Devices join a shared library by entering its
+ * key in the Sync panel instead.
+ */
 export const loadSyncKey = (
   storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window === "undefined"
     ? null
     : window.localStorage,
-  buildSyncKey = getBuildSyncKey(BUILD_SYNC_KEY),
 ) => {
-  const saved = storage?.getItem(SYNC_KEY_STORAGE_KEY) ?? "";
+  let saved = "";
+  try {
+    saved = storage?.getItem(SYNC_KEY_STORAGE_KEY) ?? "";
+  } catch {
+    // Storage blocked (private mode, disabled cookies): fall through and mint
+    // a key for this session rather than failing to start.
+  }
 
   if (isSyncKeyValid(saved)) {
     return saved.trim();
   }
 
-  if (buildSyncKey) {
-    return buildSyncKey;
-  }
-
   const generated = createSyncKey();
-  storage?.setItem(SYNC_KEY_STORAGE_KEY, generated);
+  try {
+    storage?.setItem(SYNC_KEY_STORAGE_KEY, generated);
+  } catch {
+    // Same as above; the key still works for this session.
+  }
   return generated;
 };
 
