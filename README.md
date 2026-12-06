@@ -31,6 +31,11 @@ This repository is a Vite React app with a small Node API server for cloud libra
   While studying the starred list, the deck tools act on it too: View,
   Share, Edit and Reset cover only the starred cards, and cards added
   or imported there are starred automatically.
+- Search inside a deck from **View all**: type an author, a topic or any word
+  and the list narrows to the cards that mention it, in the term or the
+  definition, with the matches highlighted. Every word must match, in any
+  order; case and accents are ignored ("bronte" finds "Brontë"). Tap a card
+  in the list to jump straight to it.
 - Study with spaced repetition:
   - grade a card Again / Hard / Good / Easy; each button shows when the card
     would next come back

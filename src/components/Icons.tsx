@@ -28,6 +28,7 @@ const PATHS = {
   upload: "M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
   reset: "M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5",
   sortAsc: "M4 6h9M4 12h7M4 18h5M17 20V4M14 7l3-3 3 3",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM20 20l-4-4",
   list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   share:

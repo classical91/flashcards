@@ -90,3 +90,86 @@ export const searchLibrary = (sections: DeckSection[], rawQuery: string) => {
 
   return { results, total: scored.length };
 };
+
+/**
+ * Lower-cases and strips accents one character at a time, keeping a map back
+ * to the original string so a match can be highlighted where it really is.
+ * "Brontë" folds to "bronte", so typing the name without the diaeresis still
+ * finds it.
+ */
+const foldWithMap = (text: string) => {
+  let folded = "";
+  const toOriginal: number[] = [];
+  let index = 0;
+  for (const char of text) {
+    const plain = char.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+    for (let i = 0; i < plain.length; i++) toOriginal.push(index);
+    folded += plain;
+    index += char.length;
+  }
+  toOriginal.push(index);
+  return { folded, toOriginal };
+};
+
+export const foldText = (text: string) => foldWithMap(text).folded;
+
+/** Splits a query into accent-free, lower-case words. */
+export const queryWords = (rawQuery: string) => foldText(rawQuery).split(/\s+/).filter(Boolean);
+
+/**
+ * Filters one deck's cards for the View all search.
+ *
+ * Every word of the query must appear somewhere in the card, term or
+ * definition, so "austen pride" finds a card whose term is "Pride and
+ * Prejudice" and whose definition names Jane Austen. Cards keep the deck's own
+ * order: the list numbers say where each one lives.
+ */
+export const searchDeckCards = (cards: Flashcard[], rawQuery: string) => {
+  const words = queryWords(rawQuery);
+  const rows = cards.map((card, index) => ({ card, index }));
+  if (!words.length) return rows;
+  return rows.filter(({ card }) => {
+    const haystack = `${foldText(card.term)}\n${foldText(card.definition)}`;
+    return words.every((word) => haystack.includes(word));
+  });
+};
+
+export type TextSegment = { text: string; match: boolean };
+
+/**
+ * Cuts `text` into plain and matching runs for highlighting. Overlapping or
+ * touching matches merge into one run.
+ */
+export const highlightMatches = (text: string, rawQuery: string): TextSegment[] => {
+  const words = queryWords(rawQuery);
+  if (!words.length || !text) return [{ text, match: false }];
+  const { folded, toOriginal } = foldWithMap(text);
+
+  const ranges: [number, number][] = [];
+  words.forEach((word) => {
+    let from = folded.indexOf(word);
+    while (from !== -1) {
+      ranges.push([toOriginal[from], toOriginal[from + word.length]]);
+      from = folded.indexOf(word, from + word.length);
+    }
+  });
+  if (!ranges.length) return [{ text, match: false }];
+
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  ranges.forEach(([start, end]) => {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  });
+
+  const segments: TextSegment[] = [];
+  let cursor = 0;
+  merged.forEach(([start, end]) => {
+    if (start > cursor) segments.push({ text: text.slice(cursor, start), match: false });
+    segments.push({ text: text.slice(start, end), match: true });
+    cursor = end;
+  });
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), match: false });
+  return segments;
+};
