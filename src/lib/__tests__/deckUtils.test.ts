@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   applyStudyOrder,
+  carryMovedCardProgress,
+  moveCardsBetweenDecks,
   createDeckProgress,
   resetCardsProgress,
   resetDeckProgress,
@@ -221,5 +223,67 @@ describe("resetCardsProgress", () => {
     expect(Object.keys(reset.reviews ?? {})).toEqual(["b"]);
     expect(reset.knownUpdatedAt).toEqual({ a: 500 });
     expect(reset.cardResetAt).toEqual({ a: 500 });
+  });
+});
+
+describe("moveCardsBetweenDecks", () => {
+  const card = (id: string, term = id) => ({ id, term, definition: `${term} def` });
+  const sections = [
+    {
+      id: "s1",
+      title: "One",
+      description: "",
+      decks: [
+        { id: "a", title: "A", subtitle: "", cards: [card("x"), card("y"), card("z")] },
+        { id: "b", title: "B", subtitle: "", cards: [card("y", "why")] },
+      ],
+    },
+    {
+      id: "s2",
+      title: "Two",
+      description: "",
+      decks: [{ id: "c", title: "C", subtitle: "", cards: [card("w")] }],
+    },
+  ];
+
+  it("moves cards to the end of the target deck, stamped, keeping free ids", () => {
+    const { sections: next, idMap } = moveCardsBetweenDecks(sections, "a", "c", ["x", "z"], 50);
+    expect(next[0].decks[0].cards.map((c) => c.id)).toEqual(["y"]);
+    expect(next[1].decks[0].cards.map((c) => c.id)).toEqual(["w", "x", "z"]);
+    expect(next[1].decks[0].cards[1].updatedAt).toBe(50);
+    expect([...idMap]).toEqual([
+      ["x", "x"],
+      ["z", "z"],
+    ]);
+  });
+
+  it("gives a fresh id when the target section already uses it", () => {
+    const { sections: next, idMap } = moveCardsBetweenDecks(sections, "b", "a", ["y"]);
+    expect(idMap.get("y")).toBe("why");
+    expect(next[0].decks[0].cards.map((c) => c.id)).toEqual(["x", "y", "z", "why"]);
+    expect(next[0].decks[1].cards).toEqual([]);
+  });
+
+  it("does nothing for the same deck or an unknown target", () => {
+    expect(moveCardsBetweenDecks(sections, "a", "a", ["x"]).idMap.size).toBe(0);
+    expect(moveCardsBetweenDecks(sections, "a", "nope", ["x"]).sections).toBe(sections);
+  });
+});
+
+describe("carryMovedCardProgress", () => {
+  it("carries known marks, stars and review schedules under the new ids", () => {
+    const review = { due: 1, interval: 1, ease: 2.5, reps: 1, lapses: 0, lastReviewedAt: 1 };
+    const from = {
+      ...createDeckProgress({ id: "a", title: "A", subtitle: "", cards: [] }),
+      knownIds: ["y"],
+      starredIds: ["y"],
+      reviews: { y: review },
+    };
+    const to = createDeckProgress({ id: "b", title: "B", subtitle: "", cards: [] });
+    const next = carryMovedCardProgress(from, to, new Map([["y", "why"]]), 9);
+    expect(next.knownIds).toEqual(["why"]);
+    expect(next.knownUpdatedAt).toEqual({ why: 9 });
+    expect(next.starredIds).toEqual(["why"]);
+    expect(next.reviews).toEqual({ why: review });
   });
 });
