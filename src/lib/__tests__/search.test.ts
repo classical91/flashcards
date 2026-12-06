@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DeckSection } from "../../data/deckBuilder";
-import { MAX_SEARCH_RESULTS, searchLibrary } from "../search";
+import { MAX_SEARCH_RESULTS, highlightMatches, searchDeckCards, searchLibrary } from "../search";
 
 const library: DeckSection[] = [
   {
@@ -132,5 +132,57 @@ describe("searchLibrary", () => {
       deck: { id: "calm-seas" },
       section: { id: "weather" },
     });
+  });
+});
+
+describe("searchDeckCards", () => {
+  const cards = [
+    { id: "a", term: "Pride and Prejudice", definition: "an 1813 novel by Jane Austen" },
+    { id: "b", term: "Wuthering Heights", definition: "an 1847 novel by Emily Brontë" },
+    { id: "c", term: "Emma", definition: "a novel by Jane Austen about matchmaking" },
+  ];
+
+  it("returns every card in deck order for an empty query", () => {
+    expect(searchDeckCards(cards, "  ").map((r) => r.index)).toEqual([0, 1, 2]);
+  });
+
+  it("finds an author in the definitions and keeps each card's deck position", () => {
+    expect(searchDeckCards(cards, "austen")).toEqual([
+      { card: cards[0], index: 0 },
+      { card: cards[2], index: 2 },
+    ]);
+  });
+
+  it("needs every word, across term and definition, in any order", () => {
+    expect(searchDeckCards(cards, "austen emma").map((r) => r.card.id)).toEqual(["c"]);
+  });
+
+  it("ignores case and accents", () => {
+    expect(searchDeckCards(cards, "BRONTE").map((r) => r.card.id)).toEqual(["b"]);
+  });
+});
+
+describe("highlightMatches", () => {
+  it("marks each match in the original text", () => {
+    expect(highlightMatches("Jane Austen and Austen's Emma", "austen")).toEqual([
+      { text: "Jane ", match: false },
+      { text: "Austen", match: true },
+      { text: " and ", match: false },
+      { text: "Austen", match: true },
+      { text: "'s Emma", match: false },
+    ]);
+  });
+
+  it("maps an accent-free query back onto accented letters", () => {
+    expect(highlightMatches("by Emily Brontë.", "bronte")).toEqual([
+      { text: "by Emily ", match: false },
+      { text: "Brontë", match: true },
+      { text: ".", match: false },
+    ]);
+  });
+
+  it("merges overlapping words and leaves text alone without a query", () => {
+    expect(highlightMatches("novel", "nov vel")).toEqual([{ text: "novel", match: true }]);
+    expect(highlightMatches("novel", "")).toEqual([{ text: "novel", match: false }]);
   });
 });

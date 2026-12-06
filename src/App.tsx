@@ -506,6 +506,21 @@ export default function App() {
     setStarredDeckId(null);
   };
 
+  // From View all: show that card. If the session (a review, or the starred
+  // cards) doesn't include it, return to the full deck so it can be shown.
+  const handleShowCardFromList = (cardId: string) => {
+    if (!selectedDeck) return;
+    if (!visibleCards.some((card) => card.id === cardId)) {
+      setReviewDeckId(null);
+      setStarredDeckId(null);
+    }
+    updateSelectedDeckProgress(
+      (progress) => ({ ...progress, currentCardId: cardId, isFlipped: false }),
+      { position: true },
+    );
+    setShowCardList(false);
+  };
+
   const handleStudyStarred = () => {
     if (!selectedDeck) return;
     setReviewDeckId(null);
@@ -1339,7 +1354,9 @@ export default function App() {
     saveView(view);
   }, [view]);
 
-  useStudyKeyboard(view.kind === "study", {
+  // Off while the card list is open, so Enter and Space work its buttons
+  // rather than flipping the card behind it.
+  useStudyKeyboard(view.kind === "study" && !showCardList, {
     onFlip: handleFlip,
     onNext: () => moveToCard(1),
     onPrev: () => moveToCard(-1),
@@ -1650,6 +1667,7 @@ export default function App() {
           handleStudyStarred();
           setShowCardList(false);
         }}
+        onOpenCard={handleShowCardFromList}
         onClose={() => setShowCardList(false)}
       />
     </>

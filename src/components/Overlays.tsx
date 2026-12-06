@@ -1,7 +1,25 @@
 import { useState } from "react";
 import { Deck } from "../data/deckBuilder";
 import { AiModal, ConfirmDialog, SharedDeckLink } from "../lib/types";
+import { highlightMatches, searchDeckCards } from "../lib/search";
 import { Icon } from "./Icons";
+
+/** Renders text with the parts that match the search query marked. */
+function Highlighted({ text, query }: { text: string; query: string }) {
+  return (
+    <>
+      {highlightMatches(text, query).map((segment, i) =>
+        segment.match ? (
+          <mark key={i} className="search-hit">
+            {segment.text}
+          </mark>
+        ) : (
+          segment.text
+        ),
+      )}
+    </>
+  );
+}
 
 type ConfirmOverlayProps = {
   confirmDialog: ConfirmDialog | null;
@@ -69,6 +87,8 @@ type CardListOverlayProps = {
   initialStarredOnly: boolean;
   onToggleStar: (cardId: string) => void;
   onStudyStarred: () => void;
+  /** Shows that card in the study view and closes the list. */
+  onOpenCard: (cardId: string) => void;
   onClose: () => void;
 };
 
@@ -79,15 +99,18 @@ export function CardListOverlay({
   initialStarredOnly,
   onToggleStar,
   onStudyStarred,
+  onOpenCard,
   onClose,
 }: CardListOverlayProps) {
   const [starredOnly, setStarredOnly] = useState(initialStarredOnly);
+  const [query, setQuery] = useState("");
   if (!show || !selectedDeck) return null;
-  // Numbers stay the card's place in the deck, so the starred list still says
-  // where each word lives.
-  const rows = selectedDeck.cards
-    .map((card, index) => ({ card, index }))
-    .filter(({ card }) => !starredOnly || starredCardIds.has(card.id));
+  const isSearching = query.trim().length > 0;
+  // Numbers stay the card's place in the deck, so the starred list and the
+  // search results still say where each word lives.
+  const rows = searchDeckCards(selectedDeck.cards, query).filter(
+    ({ card }) => !starredOnly || starredCardIds.has(card.id),
+  );
   return (
     <div
       className="modal-overlay"
@@ -99,6 +122,17 @@ export function CardListOverlay({
         <div className="panel-card-head">
           <strong>{selectedDeck.title} &mdash; {selectedDeck.cards.length} card{selectedDeck.cards.length !== 1 ? "s" : ""}</strong>
           <button className="link-btn" onClick={onClose}>Close</button>
+        </div>
+        <div className="card-list-search">
+          <Icon name="search" size={15} />
+          <input
+            className="card-list-search-input"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search this deck: an author, a topic, a word…"
+            aria-label={`Search the cards in ${selectedDeck.title}`}
+          />
         </div>
         <div className="card-list-filters">
           <div className="card-list-tabs" role="group" aria-label="Which cards to list">
@@ -118,16 +152,26 @@ export function CardListOverlay({
               Starred ({starredCardIds.size})
             </button>
           </div>
-          {starredOnly && !initialStarredOnly && starredCardIds.size > 0 && (
-            <button className="mini-btn" onClick={onStudyStarred}>
-              Study starred
-            </button>
+          {isSearching ? (
+            <span className="card-list-count" aria-live="polite">
+              {rows.length} match{rows.length !== 1 ? "es" : ""}
+            </span>
+          ) : (
+            starredOnly &&
+            !initialStarredOnly &&
+            starredCardIds.size > 0 && (
+              <button className="mini-btn" onClick={onStudyStarred}>
+                Study starred
+              </button>
+            )
           )}
         </div>
         <div className="card-list-scroll">
           {rows.length === 0 && (
             <p className="card-list-empty">
-              No starred cards yet. Tap a star beside a word to add it here.
+              {isSearching
+                ? `No ${starredOnly ? "starred " : ""}card mentions "${query.trim()}".`
+                : "No starred cards yet. Tap a star beside a word to add it here."}
             </p>
           )}
           {rows.map(({ card, index }) => {
@@ -135,10 +179,18 @@ export function CardListOverlay({
             return (
               <div key={card.id} className="card-list-row">
                 <span className="card-list-index">{index + 1}</span>
-                <div className="card-list-text">
-                  <span className="card-list-term">{card.term}</span>
-                  <span className="card-list-def">{card.definition}</span>
-                </div>
+                <button
+                  className="card-list-text"
+                  onClick={() => onOpenCard(card.id)}
+                  title={`Show "${card.term}"`}
+                >
+                  <span className="card-list-term">
+                    <Highlighted text={card.term} query={query} />
+                  </span>
+                  <span className="card-list-def">
+                    <Highlighted text={card.definition} query={query} />
+                  </span>
+                </button>
                 <button
                   className={`card-list-star${isStarred ? " starred" : ""}`}
                   onClick={() => onToggleStar(card.id)}
