@@ -730,3 +730,36 @@ describe("mergeLibraryState — a deck's cards replaced by an import", () => {
     expect(kept?.definition).toBe("new definition");
   });
 });
+
+describe("decks moved to another topic", () => {
+  it("files the deck under the newer copy's topic, either way round", () => {
+    const moved = state({
+      librarySections: [section("a", []), section("b", [deck("d", ["x"], NOW + 10)])],
+    });
+    const stale = state({
+      librarySections: [section("a", [deck("d", ["x"], NOW)]), section("b", [])],
+    });
+    for (const [local, remote] of [
+      [moved, stale],
+      [stale, moved],
+    ]) {
+      const merged = mergeLibraryState(local, remote).librarySections;
+      expect(merged.find((s) => s.id === "a")?.decks).toEqual([]);
+      expect(merged.find((s) => s.id === "b")?.decks.map((d) => d.id)).toEqual(["d"]);
+    }
+  });
+
+  it("keeps cards the other device added before it heard of the move", () => {
+    const moved = state({
+      librarySections: [section("a", []), section("b", [deck("d", ["x"], NOW + 10)])],
+    });
+    const stale = state({
+      librarySections: [
+        section("a", [{ ...deck("d", ["x"], NOW), cards: [card("x"), card("y", NOW + 5)] }]),
+        section("b", []),
+      ],
+    });
+    const merged = mergeLibraryState(stale, moved).librarySections;
+    expect(merged.find((s) => s.id === "b")?.decks[0].cards.map((c) => c.id)).toEqual(["x", "y"]);
+  });
+});

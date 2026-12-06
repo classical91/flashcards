@@ -3,6 +3,8 @@ import {
   applyStudyOrder,
   carryMovedCardProgress,
   moveCardsBetweenDecks,
+  moveDeckToSection,
+  remapProgressCardIds,
   createDeckProgress,
   resetCardsProgress,
   resetDeckProgress,
@@ -285,5 +287,50 @@ describe("carryMovedCardProgress", () => {
     expect(next.knownUpdatedAt).toEqual({ why: 9 });
     expect(next.starredIds).toEqual(["why"]);
     expect(next.reviews).toEqual({ why: review });
+  });
+});
+
+describe("moveDeckToSection", () => {
+  const card = (id: string) => ({ id, term: `${id} term`, definition: "def" });
+  const sections = [
+    {
+      id: "s1",
+      title: "One",
+      description: "",
+      decks: [{ id: "a", title: "A", subtitle: "", cards: [card("x"), card("y")] }],
+    },
+    {
+      id: "s2",
+      title: "Two",
+      description: "",
+      decks: [{ id: "b", title: "B", subtitle: "", cards: [card("y")] }],
+    },
+  ];
+
+  it("moves the deck to the end of the topic and renames clashing card ids", () => {
+    const { sections: next, cardIdMap, moved } = moveDeckToSection(sections, "a", "s2", 70);
+    expect(moved).toBe(true);
+    expect(next[0].decks).toEqual([]);
+    expect(next[1].decks.map((d) => d.id)).toEqual(["b", "a"]);
+    expect(next[1].decks[1].updatedAt).toBe(70);
+    expect([...cardIdMap]).toEqual([["y", "y-term"]]);
+    expect(next[1].decks[1].cards.map((c) => c.id)).toEqual(["x", "y-term"]);
+  });
+
+  it("does nothing when the deck is already in that topic", () => {
+    expect(moveDeckToSection(sections, "a", "s1").moved).toBe(false);
+  });
+
+  it("remaps the deck's progress to renamed card ids", () => {
+    const progress = {
+      ...createDeckProgress({ id: "a", title: "A", subtitle: "", cards: [] }),
+      currentCardId: "y",
+      knownIds: ["x", "y"],
+      starredIds: ["y"],
+    };
+    const next = remapProgressCardIds(progress, new Map([["y", "y-term"]]));
+    expect(next.currentCardId).toBe("y-term");
+    expect(next.knownIds).toEqual(["x", "y-term"]);
+    expect(next.starredIds).toEqual(["y-term"]);
   });
 });

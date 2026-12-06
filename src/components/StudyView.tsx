@@ -137,7 +137,9 @@ type StudyViewProps = {
   onDeleteCard: (cardId: string) => void;
   /** Moves the given cards out of this deck and onto the end of another. */
   onMoveCards: (cardIds: string[], toDeckId: string) => void;
-  /** Every topic and deck, for the move destination picker. */
+  /** Moves this whole deck to the end of another topic. */
+  onMoveDeck: (toSectionId: string) => void;
+  /** Every topic and deck, for the move destination pickers. */
   librarySections: DeckSection[];
   onUpdateCard: (cardId: string) => void;
   onUpdateDeckInfo: (info: { title: string; subtitle: string }) => void;
@@ -228,6 +230,7 @@ export function StudyView({
   onAddSingleCard,
   onDeleteCard,
   onMoveCards,
+  onMoveDeck,
   librarySections,
   onUpdateCard,
   onUpdateDeckInfo,
@@ -317,10 +320,14 @@ export function StudyView({
   // start over when the deck or the editor changes.
   const [moveSelection, setMoveSelection] = useState<Set<string>>(() => new Set());
   const [moveTargetId, setMoveTargetId] = useState("");
+  const [topicTargetId, setTopicTargetId] = useState("");
   useEffect(() => {
     setMoveSelection(new Set());
     setMoveTargetId("");
+    setTopicTargetId("");
   }, [selectedDeck.id, showCardEditor]);
+
+  const otherTopics = librarySections.filter((section) => section.id !== selectedSection.id);
 
   const moveTargets = librarySections
     .map((section) => ({
@@ -822,6 +829,36 @@ export function StudyView({
                 Save name
               </button>
             </form>
+            {otherTopics.length > 0 && (
+              <div className="deck-topic-move">
+                <span className="deck-topic-move-label">
+                  Topic: <strong>{selectedSection.title}</strong>
+                </span>
+                <select
+                  className="card-move-target"
+                  value={topicTargetId}
+                  onChange={(e) => setTopicTargetId(e.target.value)}
+                  aria-label="Topic to move this deck to"
+                >
+                  <option value="">Move deck to topic…</option>
+                  {otherTopics.map((section) => (
+                    <option key={section.id} value={section.id}>
+                      {section.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="mini-btn"
+                  disabled={!topicTargetId}
+                  onClick={() => {
+                    onMoveDeck(topicTargetId);
+                    setTopicTargetId("");
+                  }}
+                >
+                  Move deck
+                </button>
+              </div>
+            )}
             <div className="card-editor-subhead">
               {toolNoun ? "Starred cards" : "Cards"} ({editorCards.length})
             </div>

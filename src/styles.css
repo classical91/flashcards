@@ -2188,6 +2188,24 @@ button {
   margin-bottom: 4px;
 }
 
+.deck-topic-move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.deck-topic-move-label {
+  font-size: 13px;
+  color: var(--muted);
+  margin-right: auto;
+}
+
+.deck-topic-move-label strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .card-move-bar {
   display: flex;
   flex-wrap: wrap;
