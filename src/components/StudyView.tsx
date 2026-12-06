@@ -296,7 +296,16 @@ export function StudyView({
     setShowTransferMenu(false);
   }, [selectedDeck.id]);
 
+  const editorPanelRef = useRef<HTMLDivElement>(null);
+  const scrollToEditor = useRef(false);
+  useEffect(() => {
+    if (!showCardEditor || !scrollToEditor.current) return;
+    scrollToEditor.current = false;
+    editorPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [showCardEditor]);
+
   const toggleEditor = () => {
+    scrollToEditor.current = !showCardEditor;
     setShowCardEditor((v) => !v);
     setCardEdits({});
     if (showCardImporter) {
@@ -790,7 +799,7 @@ export function StudyView({
         </div>
 
         {showCardEditor && (
-          <div className="card-editor-panel">
+          <div className="card-editor-panel" ref={editorPanelRef}>
             <div className="panel-card-head">
               <strong>Edit deck</strong>
               <button
