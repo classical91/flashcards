@@ -4,10 +4,6 @@ import { DailyCardRef, parseCanonicalDailyCard } from "./dailyCard";
 
 export const normalizeSyncKey = (value: string) => value.trim();
 export const isSyncKeyValid = (value: string) => syncKeyPattern.test(value);
-export const getBuildSyncKey = (value: string | undefined) => {
-  const normalized = normalizeSyncKey(value ?? "");
-  return isSyncKeyValid(normalized) ? normalized : null;
-};
 
 /**
  * Mints a sync key.

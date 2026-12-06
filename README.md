@@ -175,7 +175,9 @@ Every tie falls to the local device, so repeated merges converge.
 Version 1 snapshots are read and upgraded, and the server still accepts them,
 so a device that has not been reloaded keeps syncing.
 
-New installs generate a private sync key on first use and store it in the browser. Use the same key on another browser or device to load the same cloud library. If `VITE_FLASHCARDS_SYNC_KEY` is explicitly set at build time, that configured key is used for new installs that do not already have a saved key.
+New installs generate a private sync key on first use and store it in the browser. Use the same key on another browser or device to load the same cloud library.
+
+There is no build-time sync key. The client used to read `VITE_FLASHCARDS_SYNC_KEY`, but Vite writes every `VITE_*` value into the public JavaScript bundle, so that key — and read/write access to its library — was visible to anyone who opened the site. The variable is now ignored (the build prints a warning if it is still set). Devices that already saved a key keep it; to put a new device on a shared library, paste its key into the Sync panel.
 
 There are no user accounts or per-user permissions. Anyone with a sync key can access or edit that cloud library, so keep private keys private and rotate to a new key if one is shared accidentally.
 
@@ -189,9 +191,29 @@ So creating a library requires a key that came from the generator (the `fc_` pre
 - A library that already exists keeps saving under whatever key it has, including keys predating this rule. Nobody is stranded.
 - Typing a key that has no library yet is refused with a message pointing at **New key**.
 
-Set `ALLOW_CUSTOM_LIBRARY_IDS=true` on the server if you deliberately want new libraries under hand-picked ids — for example when seeding installs onto a shared `VITE_FLASHCARDS_SYNC_KEY`.
+Set `ALLOW_CUSTOM_LIBRARY_IDS=true` on the server if you deliberately want new libraries under hand-picked ids.
 
-For durable cross-device storage, configure `DATABASE_URL` for the Node server. Without it, the API uses process memory, which works across browsers while the server is running but is lost when the server restarts.
+For durable cross-device storage, configure `DATABASE_URL` for the Node server. Without it, the API uses process memory, which works across browsers while the server is running but is lost when the server restarts. With `NODE_ENV=production` the server refuses to do that: if `DATABASE_URL` is missing (or the database cannot be reached at start-up) `/api/health` returns 503 and API calls are refused, unless `ALLOW_MEMORY_STORAGE=true` is set deliberately.
+
+### Revisions and conflicts
+
+Every library has a revision number. The app sends the revision it last saw in `If-Match` on every save — `0` when it has not loaded the library yet — and the server answers `409` with the current cloud snapshot when the cloud has moved on, which the app merges and saves again. Two devices creating the same library at the same moment get the same treatment: one wins, the other receives a `409` with the winner's snapshot. Saves from one device are sent one at a time, and a response that arrives after you switch to another key is ignored.
+
+A `PUT` without `If-Match` is still accepted, for older integrations, and overwrites whatever is in the cloud. Set `REQUIRE_LIBRARY_REVISION=true` once every writer sends `If-Match`; the server then answers `428` to unconditional writes.
+
+### Rate limits
+
+The API counts requests per client address in memory and answers `429` with a `Retry-After` header past these defaults:
+
+| Limit                                                        | Default          | Variable                              |
+| ------------------------------------------------------------ | ---------------- | ------------------------------------- |
+| Reads (library, card of the day, recent cards, shared decks) | 300 per minute   | `RATE_LIMIT_READS_PER_MINUTE`         |
+| Library saves                                                | 120 per minute   | `RATE_LIMIT_WRITES_PER_MINUTE`        |
+| New cloud libraries                                          | 20 per hour      | `RATE_LIMIT_LIBRARY_CREATES_PER_HOUR` |
+| New share links                                              | 30 per hour      | `RATE_LIMIT_SHARE_CREATES_PER_HOUR`   |
+| Failed `/admin` sign-ins                                     | 5 per 15 minutes | `RATE_LIMIT_ADMIN_LOGIN_FAILURES`     |
+
+Set any of them to `0` to turn it off. `/api/health` is never limited. Behind a reverse proxy the client address comes from the last `X-Forwarded-For` entry; that is on automatically on Railway and controlled by `TRUST_PROXY` elsewhere. Counters live in the server process, so with several replicas each counts separately. Main Hub calls the card-of-the-day and recent-cards routes from one server address, so it shares the read budget — raise `RATE_LIMIT_READS_PER_MINUTE` if it polls more often than a few times a second.
 
 For real deployment, publish the generated `dist/` assets to any static hosting provider.
 
@@ -319,20 +341,21 @@ included.
 
 ### Server (Node API)
 
-| Variable                   | Required          | Description                                                                                                                                                                                                                                                                                    |
-| -------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`             | Yes in production | PostgreSQL connection string. Without it the server uses in-memory storage (data lost on restart).                                                                                                                                                                                             |
-| `PORT`                     | No                | HTTP port for the Node server (default: `3000`).                                                                                                                                                                                                                                               |
-| `ALLOW_MEMORY_STORAGE`     | No                | Set to `true` to allow in-memory fallback even when `NODE_ENV=production`. Useful for local staging runs without a database.                                                                                                                                                                   |
-| `ADMIN_TOKEN`              | No                | Strong admin password and bearer token. Enables `/admin`, the library directory API, and confirmed deletion. When unset, all admin API routes return 404.                                                                                                                                      |
-| `ADMIN_USERNAME`           | No                | Username for `/admin`. Defaults to `admin`.                                                                                                                                                                                                                                                    |
-| `ALLOW_CUSTOM_LIBRARY_IDS` | No                | Set to `true` to let a **new** cloud library be created under any well-formed id instead of only a generated `fc_…` key. Needed when seeding installs onto a hand-picked `VITE_FLASHCARDS_SYNC_KEY`. Leave unset otherwise — it re-opens the guessable-key problem described under Cloud Sync. |
+| Variable                   | Required          | Description                                                                                                                                                                                                        |
+| -------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`             | Yes in production | PostgreSQL connection string. Without it the server uses in-memory storage (data lost on restart).                                                                                                                 |
+| `PORT`                     | No                | HTTP port for the Node server (default: `3000`).                                                                                                                                                                   |
+| `ALLOW_MEMORY_STORAGE`     | No                | Set to `true` to allow in-memory fallback even when `NODE_ENV=production`. Useful for local staging runs without a database.                                                                                       |
+| `ADMIN_TOKEN`              | No                | Strong admin password and bearer token. Enables `/admin`, the library directory API, and confirmed deletion. When unset, all admin API routes return 404.                                                          |
+| `ADMIN_USERNAME`           | No                | Username for `/admin`. Defaults to `admin`.                                                                                                                                                                        |
+| `ALLOW_CUSTOM_LIBRARY_IDS` | No                | Set to `true` to let a **new** cloud library be created under any well-formed id instead of only a generated `fc_…` key. Leave unset otherwise — it re-opens the guessable-key problem described under Cloud Sync. |
+| `REQUIRE_LIBRARY_REVISION` | No                | Set to `true` to reject library saves that do not send `If-Match` (see Revisions and conflicts).                                                                                                                   |
+| `TRUST_PROXY`              | No                | `true` to count rate limits by the last `X-Forwarded-For` entry, `false` to use the socket address. Defaults to `true` on Railway and `false` elsewhere.                                                           |
+| `RATE_LIMIT_*`             | No                | Per-client request budgets; see Rate limits under Cloud Sync. `0` disables one.                                                                                                                                    |
 
 ### Client (Vite build-time)
 
-| Variable                   | Required | Description                                                                                                                                                                                                                                   |
-| -------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VITE_FLASHCARDS_SYNC_KEY` | No       | Optional sync key baked into the client bundle for deployments that intentionally start new installs on the same library. When unset, each new browser generates and stores a private sync key. Existing saved valid sync keys are preserved. |
+None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything set at build time ends up in the public bundle.
 
 ## Deployment Notes
 
@@ -402,6 +425,8 @@ included.
 - `src/lib/merge.ts`: the two-device merge — tombstones, last-writer-wins, preferences.
 - `src/lib/tombstones.ts`: deletion records, their expiry, and the resurrection rule.
 - `src/lib/srs.ts`: the spaced-repetition scheduler and review queue.
+- `src/lib/syncCoordinator.ts`: per-key revisions, serialized saves and stale-response guards for cloud sync (used by `src/hooks/useCloudSync.ts`).
+- `server-rate-limit.mjs`: the API's in-memory per-client rate limiter.
 - `.github/workflows/ci.yml`: tests, typecheck, lint and build on every pull request.
 - `src/lib/backup.ts`: backup file naming, serialisation and reading.
 - `src/lib/search.ts`: home search across deck names and card content.
@@ -420,15 +445,16 @@ included.
 - Only stamp `positionUpdatedAt` (`updateSelectedDeckProgress(..., { position: true })`) when the user really moved through the deck. Stamping incidental updates makes an idle device look newer than a busy one.
 - Session-only state (shuffle order, an active review session) is deliberately not persisted or synced. Keep it that way.
 - Keep README and UI copy aligned with actual supported import formats and shortcuts.
+- Never read a sync key (or any secret) from `import.meta.env`: Vite writes `VITE_*` values into the public bundle. `src/__tests__/syncKey.test.ts` fails if a `VITE_*SYNC_KEY` reference comes back.
+- The PostgreSQL concurrency test (`src/__tests__/postgresConcurrency.test.ts`) is skipped unless `TEST_DATABASE_URL` points at a disposable database.
 
 ## Known Limitations / TODO Signals
 
 - No user accounts are implemented; anyone with the same sync key can access or edit that cloud library.
 - Library writes overwrite in place; there is no snapshot history, so a bad or hostile write cannot be rolled back.
-- `/api/libraries/:id` is unauthenticated and unthrottled, so keys predating the generated-key rule remain guessable at speed if they are short or memorable.
+- `/api/libraries/:id` is unauthenticated. It is rate-limited per client address, which slows guessing of short keys predating the generated-key rule but does not stop a distributed attempt.
 - Share links cannot be revoked or listed, and shared deck snapshots are never garbage-collected.
 - Large starter content is embedded directly in TypeScript source files.
-- `index.html` title/description currently emphasize “Positive Adjectives,” while the app now supports a broader multi-section library.
 - Known/Remaining and the review schedule are separate systems; a card can be marked known without ever being graded, and vice versa.
 - The home page counts cards due later today, but the study queue only offers what is ready now, so the two numbers can differ within a day.
 - There is no per-day cap on how many new cards a review session introduces.

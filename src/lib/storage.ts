@@ -6,7 +6,6 @@ import { parseReviews } from "./srs";
 import {
   ACCENT_COLORS,
   ACCENT_STORAGE_KEY,
-  BUILD_SYNC_KEY,
   CARD_LIST_LAYOUTS,
   CARD_LIST_LAYOUT_STORAGE_KEY,
   CardListLayout,
@@ -33,19 +32,62 @@ import {
   cloneSections,
 } from "./deckUtils";
 import { DailyCardRef, parseDailyCard } from "./dailyCard";
-import { createSyncKey, getBuildSyncKey, isSyncKeyValid } from "./sync";
+import { createSyncKey, isSyncKeyValid } from "./sync";
 import { AccentColor, DeckLastViewed, RecentDeckEntry, Theme } from "./types";
 
+// ── Persistence health ───────────────────────────────────────────────────────
+//
+// Writes are best-effort so the app keeps working in private mode or when
+// storage is full, but a failure must not be silent: the user would keep
+// editing on the belief that their work is saved. Keys whose latest write
+// failed are tracked here, and the app shows a warning while any remain.
+
+const failingKeys = new Set<string>();
+const persistenceListeners = new Set<() => void>();
+
+const setKeyFailing = (key: string, failing: boolean) => {
+  const wasFailing = failingKeys.size > 0;
+  if (failing) failingKeys.add(key);
+  else failingKeys.delete(key);
+  if (wasFailing !== failingKeys.size > 0) {
+    persistenceListeners.forEach((listener) => listener());
+  }
+};
+
+/** For useSyncExternalStore: whether any key's latest write failed. */
+export const isPersistenceFailing = () => failingKeys.size > 0;
+
+export const subscribePersistenceHealth = (listener: () => void) => {
+  persistenceListeners.add(listener);
+  return () => {
+    persistenceListeners.delete(listener);
+  };
+};
+
 /**
- * Writes to localStorage while swallowing quota/security errors so the app
- * keeps working in private-mode browsers or when storage is full.
+ * Writes to localStorage without throwing on quota/security errors, and
+ * reports whether the write landed. Failures are recorded (see above) so the
+ * app can warn instead of silently losing data.
  */
-export const safeSetItem = (key: string, value: string) => {
-  if (typeof window === "undefined") return;
+export const safeSetItem = (key: string, value: string): boolean => {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(key, value);
+    setKeyFailing(key, false);
+    return true;
   } catch {
-    // Ignore quota exceeded / security errors — persistence is best-effort.
+    setKeyFailing(key, true);
+    return false;
+  }
+};
+
+/** Reads from localStorage, treating blocked storage as empty. */
+export const safeGetItem = (key: string): string | null => {
+  if (typeof window === "undefined") return null;
+  try {
+    return safeGetItem(key);
+  } catch {
+    return null;
   }
 };
 
@@ -60,7 +102,7 @@ export const safeRemoveItem = (key: string) => {
 
 export const loadTheme = (): Theme => {
   try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    const stored = safeGetItem(THEME_STORAGE_KEY);
     if (stored === "light" || stored === "dark") return stored;
   } catch {}
   return "light";
@@ -68,7 +110,7 @@ export const loadTheme = (): Theme => {
 
 export const loadAccentColor = (): AccentColor => {
   try {
-    const stored = window.localStorage.getItem(ACCENT_STORAGE_KEY);
+    const stored = safeGetItem(ACCENT_STORAGE_KEY);
     if ((ACCENT_COLORS as readonly string[]).includes(stored || "")) {
       return stored as AccentColor;
     }
@@ -79,7 +121,7 @@ export const loadAccentColor = (): AccentColor => {
 /** How topic pages order their decks; a per-device view choice, so not synced. */
 export const loadDeckSortMode = (): DeckSortMode => {
   try {
-    const stored = window.localStorage.getItem(DECK_SORT_STORAGE_KEY);
+    const stored = safeGetItem(DECK_SORT_STORAGE_KEY);
     if ((DECK_SORT_MODES as readonly string[]).includes(stored || "")) {
       return stored as DeckSortMode;
     }
@@ -90,7 +132,7 @@ export const loadDeckSortMode = (): DeckSortMode => {
 /** How the home page orders its topics; per-device like the deck sort. */
 export const loadSectionSortMode = (): SectionSortMode => {
   try {
-    const stored = window.localStorage.getItem(SECTION_SORT_STORAGE_KEY);
+    const stored = safeGetItem(SECTION_SORT_STORAGE_KEY);
     if ((SECTION_SORT_MODES as readonly string[]).includes(stored || "")) {
       return stored as SectionSortMode;
     }
@@ -101,7 +143,7 @@ export const loadSectionSortMode = (): SectionSortMode => {
 /** View all's card layout; a per-device view choice like the sorts, so not synced. */
 export const loadCardListLayout = (): CardListLayout => {
   try {
-    const stored = window.localStorage.getItem(CARD_LIST_LAYOUT_STORAGE_KEY);
+    const stored = safeGetItem(CARD_LIST_LAYOUT_STORAGE_KEY);
     if ((CARD_LIST_LAYOUTS as readonly string[]).includes(stored || "")) {
       return stored as CardListLayout;
     }
@@ -116,7 +158,7 @@ let cachedSanitizeResult: ReturnType<typeof sanitizeDeckSections> | null = null;
 
 const loadRawLibrarySections = (): DeckSection[] => {
   if (typeof window === "undefined") return cloneSections(starterSections);
-  const saved = window.localStorage.getItem(LIBRARY_STORAGE_KEY);
+  const saved = safeGetItem(LIBRARY_STORAGE_KEY);
   if (!saved) return cloneSections(starterSections);
   try {
     const parsed = parseLibrarySections(JSON.parse(saved));
@@ -135,7 +177,7 @@ export const loadLibrarySections = () => {
 export const loadProgressState = (sections: DeckSection[]) => {
   const { deckIdMap, cardIdMap } = cachedSanitizeResult ?? sanitizeDeckSections(sections);
   if (typeof window === "undefined") return buildProgressState(sections);
-  const saved = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
+  const saved = safeGetItem(PROGRESS_STORAGE_KEY);
   if (!saved) return buildProgressState(sections);
   try {
     const parsed = JSON.parse(saved) as Record<string, DeckProgress>;
@@ -166,35 +208,59 @@ export const loadProgressState = (sections: DeckSection[]) => {
 
 export const loadSelectedDeckId = () => {
   if (typeof window === "undefined") return defaultDeckId;
-  const saved = window.localStorage.getItem(SELECTED_DECK_STORAGE_KEY) ?? defaultDeckId;
+  const saved = safeGetItem(SELECTED_DECK_STORAGE_KEY) ?? defaultDeckId;
   return cachedSanitizeResult?.deckIdMap.get(saved) ?? saved;
 };
 
+/**
+ * The sync key this device uses: the one saved in this browser, or a freshly
+ * generated one.
+ *
+ * There is deliberately no build-time key. Anything Vite reads from
+ * `import.meta.env` is written into the public JavaScript bundle, so a key
+ * configured at build time would be readable — and the library behind it
+ * writable — by every visitor. Devices join a shared library by entering its
+ * key in the Sync panel instead.
+ */
+const browserStorage = (): Storage | null => {
+  if (typeof window === "undefined") return null;
+  try {
+    // Merely reading this property throws in some browsers when site data is
+    // blocked.
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+};
+
 export const loadSyncKey = (
-  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window === "undefined"
-    ? null
-    : window.localStorage,
-  buildSyncKey = getBuildSyncKey(BUILD_SYNC_KEY),
+  storage: Pick<Storage, "getItem" | "setItem"> | null = browserStorage(),
 ) => {
-  const saved = storage?.getItem(SYNC_KEY_STORAGE_KEY) ?? "";
+  let saved = "";
+  try {
+    saved = storage?.getItem(SYNC_KEY_STORAGE_KEY) ?? "";
+  } catch {
+    // Storage blocked (private mode, disabled cookies): fall through and mint
+    // a key for this session rather than failing to start.
+  }
 
   if (isSyncKeyValid(saved)) {
     return saved.trim();
   }
 
-  if (buildSyncKey) {
-    return buildSyncKey;
-  }
-
   const generated = createSyncKey();
-  storage?.setItem(SYNC_KEY_STORAGE_KEY, generated);
+  try {
+    storage?.setItem(SYNC_KEY_STORAGE_KEY, generated);
+  } catch {
+    // Same as above; the key still works for this session.
+  }
   return generated;
 };
 
 export const loadPinnedDeckIds = (): string[] => {
   if (typeof window === "undefined") return [];
   try {
-    const saved = window.localStorage.getItem(PINNED_DECKS_STORAGE_KEY);
+    const saved = safeGetItem(PINNED_DECKS_STORAGE_KEY);
     if (!saved) return [];
     const parsed = JSON.parse(saved);
     if (!Array.isArray(parsed)) return [];
@@ -208,7 +274,7 @@ export const loadPinnedDeckIds = (): string[] => {
 export const loadRecentDeckIds = (): RecentDeckEntry[] => {
   if (typeof window === "undefined") return [];
   try {
-    const saved = window.localStorage.getItem(RECENT_DECKS_STORAGE_KEY);
+    const saved = safeGetItem(RECENT_DECKS_STORAGE_KEY);
     if (!saved) return [];
     const parsed = JSON.parse(saved);
     if (!Array.isArray(parsed)) return [];
@@ -224,7 +290,7 @@ export const loadRecentDeckIds = (): RecentDeckEntry[] => {
 export const loadDeckLastViewed = (): DeckLastViewed => {
   if (typeof window === "undefined") return {};
   try {
-    const saved = window.localStorage.getItem(DECK_LAST_VIEWED_STORAGE_KEY);
+    const saved = safeGetItem(DECK_LAST_VIEWED_STORAGE_KEY);
     if (!saved) return {};
     const parsed = JSON.parse(saved);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -244,7 +310,7 @@ export const loadDeckLastViewed = (): DeckLastViewed => {
 export const loadDailyCard = (): DailyCardRef | null => {
   if (typeof window === "undefined") return null;
   try {
-    const saved = window.localStorage.getItem(DAILY_CARD_STORAGE_KEY);
+    const saved = safeGetItem(DAILY_CARD_STORAGE_KEY);
     if (!saved) return null;
     const parsed = parseDailyCard(JSON.parse(saved));
     if (!parsed) return null;
@@ -263,7 +329,7 @@ export const loadDailyCard = (): DailyCardRef | null => {
 export const loadTombstones = (): Tombstones => {
   if (typeof window === "undefined") return emptyTombstones();
   try {
-    const saved = window.localStorage.getItem(TOMBSTONES_STORAGE_KEY);
+    const saved = safeGetItem(TOMBSTONES_STORAGE_KEY);
     if (!saved) return emptyTombstones();
     return parseTombstones(JSON.parse(saved));
   } catch {
@@ -279,7 +345,7 @@ export const loadTombstones = (): Tombstones => {
 export const loadPreferencesUpdatedAt = (): number => {
   if (typeof window === "undefined") return 0;
   try {
-    const saved = Number(window.localStorage.getItem(PREFERENCES_UPDATED_AT_STORAGE_KEY));
+    const saved = Number(safeGetItem(PREFERENCES_UPDATED_AT_STORAGE_KEY));
     return Number.isFinite(saved) ? saved : 0;
   } catch {
     return 0;
