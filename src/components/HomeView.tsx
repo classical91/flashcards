@@ -213,17 +213,15 @@ export function HomeView({
               >
                 {syncState === "loading" || syncState === "saving" ? "Syncing…" : "☁ Sync"}
               </button>
-              {pinnedDeckIds.length > 0 && (
-                <button
-                  className="home-actions-item"
-                  onClick={() => {
-                    setShowActionsMenu(false);
-                    setView({ kind: "pinned" });
-                  }}
-                >
-                  📌 Pinned ({pinnedDeckIds.length})
-                </button>
-              )}
+              <button
+                className="home-actions-item"
+                onClick={() => {
+                  setShowActionsMenu(false);
+                  setView({ kind: "pinned" });
+                }}
+              >
+                📌 Pinned ({pinnedDeckIds.length})
+              </button>
               <button
                 className="home-actions-item"
                 onClick={() => {
