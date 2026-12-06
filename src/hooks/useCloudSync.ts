@@ -16,6 +16,7 @@ import {
   normalizeSyncKey,
   saveSnapshotToCloud,
 } from "../lib/sync";
+import { SyncCoordinator, SyncToken, createSyncCoordinator } from "../lib/syncCoordinator";
 import { SyncState } from "../lib/types";
 
 type UseCloudSyncOptions = {
@@ -68,14 +69,22 @@ const toLibraryState = (snapshot: LibrarySnapshot): LibraryState => ({
  * Owns all cloud-sync concerns: the sync key, connection lifecycle, conflict
  * resolution, and the debounced auto-save. It reads the live library state
  * through props and writes merges back through `applyMergedState`.
+ *
+ * Ordering and staleness are handled by a sync coordinator (see
+ * syncCoordinator.ts): every request belongs to one connection, results from
+ * a connection that has since been replaced are dropped, revisions are kept
+ * per key, and saves never overlap.
  */
 export function useCloudSync({
   libraryState,
   selectedDeckId,
   applyMergedState,
 }: UseCloudSyncOptions): CloudSync {
-  const [syncKey, setSyncKey] = useState(loadSyncKey);
-  const [syncKeyInput, setSyncKeyInput] = useState(loadSyncKey);
+  // Read once: calling loadSyncKey twice would mint two different keys on a
+  // browser whose storage refuses writes.
+  const [initialSyncKey] = useState(() => loadSyncKey());
+  const [syncKey, setSyncKey] = useState(initialSyncKey);
+  const [syncKeyInput, setSyncKeyInput] = useState(initialSyncKey);
   // A device with a key starts out connecting — the effect below begins at
   // once — so the very first render already says so rather than "idle". The
   // Card of the Day reads this to avoid flashing a pick the cloud will replace.
@@ -90,7 +99,13 @@ export function useCloudSync({
   const [connectedSyncKey, setConnectedSyncKey] = useState<string | null>(null);
   const [syncGeneration, setSyncGeneration] = useState(0);
   const cloudSyncLoadKeyRef = useRef("");
-  const cloudRevisionRef = useRef<number | null>(null);
+  // Bumped to reconnect to the key already in use (Apply on the same key).
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+  const coordinatorRef = useRef<SyncCoordinator<LibrarySnapshot> | null>(null);
+  if (!coordinatorRef.current) {
+    coordinatorRef.current = createSyncCoordinator<LibrarySnapshot>(saveSnapshotToCloud);
+  }
+  const coordinator = coordinatorRef.current;
 
   // Effects below run against whatever the app state was when they were
   // scheduled, so read it through refs instead of closing over stale props.
@@ -106,6 +121,10 @@ export function useCloudSync({
   const setCloudSyncReady = (readyKey: string | null) => {
     cloudSyncReadyRef.current = readyKey !== null;
     setConnectedSyncKey(readyKey);
+  };
+  const disconnect = () => {
+    coordinator.disconnect();
+    setCloudSyncReady(null);
   };
   const markSynced = () => setSyncGeneration((generation) => generation + 1);
 
@@ -129,48 +148,52 @@ export function useCloudSync({
     });
   };
 
-  const saveWithConflictResolution = async (activeSyncKey: string) => {
-    const snapshot = toSnapshot(libraryStateRef.current, selectedDeckIdRef.current);
-    const outcome = await saveSnapshotToCloud(activeSyncKey, snapshot, cloudRevisionRef.current);
-    if (!outcome.conflict) {
-      if (outcome.revision !== null) cloudRevisionRef.current = outcome.revision;
-      return { resolved: true };
-    }
-    const remoteSnapshot = parseLibrarySnapshot(outcome.current?.snapshot);
-    if (!remoteSnapshot) {
-      throw new Error("Cloud library changed in an unexpected format.");
-    }
-    cloudRevisionRef.current =
-      typeof outcome.current?.revision === "number" ? outcome.current.revision : null;
-    mergeRemoteSnapshot(remoteSnapshot, false);
-    return { resolved: false };
-  };
+  const saveWithConflictResolution = (token: SyncToken) =>
+    coordinator.save(
+      token,
+      () => toSnapshot(libraryStateRef.current, selectedDeckIdRef.current),
+      (remote) => {
+        const remoteSnapshot = parseLibrarySnapshot(remote);
+        if (!remoteSnapshot) {
+          throw new Error("Cloud library changed in an unexpected format.");
+        }
+        // Merging changes the library state, which schedules the next
+        // auto-save with the merged result and the revision just learned.
+        mergeRemoteSnapshot(remoteSnapshot, false);
+      },
+    );
 
   const onSyncKeyInputChange = (value: string) => {
-    setCloudSyncReady(null);
+    disconnect();
     setSyncKeyInput(value);
   };
 
   const onApplySyncKey = () => {
     const nextSyncKey = normalizeSyncKey(syncKeyInput);
     if (!isSyncKeyValid(nextSyncKey)) {
-      setCloudSyncReady(null);
+      disconnect();
       setSyncState("error");
       setSyncMessage(
         "Sync keys must be 8-120 characters and use only letters, numbers, hyphens, or underscores.",
       );
       return;
     }
-    setCloudSyncReady(null);
+    disconnect();
     setSyncKey(nextSyncKey);
     setSyncKeyInput(nextSyncKey);
+    if (nextSyncKey === syncKey) {
+      // Same key: the connect effect would not run again on its own, which
+      // left auto-save off after editing the field and applying it unchanged.
+      cloudSyncLoadKeyRef.current = "";
+      setReconnectNonce((nonce) => nonce + 1);
+    }
     setSyncState("saved");
     setSyncMessage("Sync key is active. Save to cloud here, then load cloud on your phone or PC.");
   };
 
   const onGenerateSyncKey = () => {
     const nextSyncKey = createSyncKey();
-    setCloudSyncReady(null);
+    disconnect();
     setSyncKey(nextSyncKey);
     setSyncKeyInput(nextSyncKey);
     setSyncState("saved");
@@ -185,21 +208,29 @@ export function useCloudSync({
       return;
     }
     setCloudSyncReady(null);
+    const token = coordinator.connect(activeSyncKey);
     setSyncState("loading");
     setSyncMessage("Loading cloud library...");
     try {
       const payload = await fetchCloudSnapshot(activeSyncKey);
+      if (!coordinator.isCurrent(token)) return;
+      // This load is the connection for this key; the effect must not
+      // repeat it when syncKey changes below.
+      cloudSyncLoadKeyRef.current = activeSyncKey;
       if (!payload.exists) {
         setSyncKey(activeSyncKey);
         setSyncKeyInput(activeSyncKey);
-        cloudRevisionRef.current = 0;
+        coordinator.setRevision(activeSyncKey, 0);
         setSyncState("error");
         setSyncMessage("No cloud library exists for this key yet. Save it first.");
         return;
       }
       const snapshot = parseLibrarySnapshot(payload.snapshot);
       if (!snapshot) throw new Error("The cloud library was not in the expected format.");
-      cloudRevisionRef.current = typeof payload.revision === "number" ? payload.revision : null;
+      coordinator.setRevision(
+        activeSyncKey,
+        typeof payload.revision === "number" ? payload.revision : null,
+      );
       mergeRemoteSnapshot(snapshot, true);
       setSyncKey(activeSyncKey);
       setSyncKeyInput(activeSyncKey);
@@ -208,6 +239,7 @@ export function useCloudSync({
       setSyncState("saved");
       setSyncMessage("Merged the cloud library with this device. New changes will auto-save.");
     } catch (error) {
+      if (!coordinator.isCurrent(token)) return;
       setSyncState("error");
       setSyncMessage(error instanceof Error ? error.message : "Could not load from cloud.");
     }
@@ -220,14 +252,18 @@ export function useCloudSync({
       setSyncMessage("Enter a valid sync key before saving to cloud.");
       return;
     }
+    const existing = coordinator.current();
+    const token = existing?.key === activeSyncKey ? existing : coordinator.connect(activeSyncKey);
     setSyncState("saving");
     setSyncMessage("Saving this device's library to cloud...");
     try {
-      const result = await saveWithConflictResolution(activeSyncKey);
+      const result = await saveWithConflictResolution(token);
+      if (result === "stale") return;
+      cloudSyncLoadKeyRef.current = activeSyncKey;
       setSyncKey(activeSyncKey);
       setSyncKeyInput(activeSyncKey);
       setCloudSyncReady(activeSyncKey);
-      if (result.resolved) {
+      if (result === "saved") {
         markSynced();
         setSyncState("saved");
         setSyncMessage("Saved to cloud. Use this key on your phone or PC and load cloud.");
@@ -236,6 +272,7 @@ export function useCloudSync({
         setSyncMessage("Merged newer cloud changes with this device. Re-saving...");
       }
     } catch (error) {
+      if (!coordinator.isCurrent(token)) return;
       setSyncState("error");
       setSyncMessage(error instanceof Error ? error.message : "Could not save to cloud.");
     }
@@ -253,13 +290,14 @@ export function useCloudSync({
     if (!syncKey || cloudSyncLoadKeyRef.current === syncKey) return;
     cloudSyncLoadKeyRef.current = syncKey;
     setCloudSyncReady(null);
-    cloudRevisionRef.current = null;
+    const token = coordinator.connect(syncKey);
     setSyncState("loading");
     setSyncMessage("Connecting this device to cloud...");
     fetchCloudSnapshot(syncKey)
       .then((payload) => {
+        if (!coordinator.isCurrent(token)) return;
         if (!payload.exists) {
-          cloudRevisionRef.current = 0;
+          coordinator.setRevision(syncKey, 0);
           setCloudSyncReady(null);
           setSyncState("idle");
           setSyncMessage("This private key has no cloud library yet. Save to cloud when ready.");
@@ -267,7 +305,10 @@ export function useCloudSync({
         }
         const snapshot = parseLibrarySnapshot(payload.snapshot);
         if (!snapshot) throw new Error("The cloud library was not in the expected format.");
-        cloudRevisionRef.current = typeof payload.revision === "number" ? payload.revision : null;
+        coordinator.setRevision(
+          syncKey,
+          typeof payload.revision === "number" ? payload.revision : null,
+        );
         mergeRemoteSnapshot(snapshot, false);
         setCloudSyncReady(syncKey);
         markSynced();
@@ -275,28 +316,32 @@ export function useCloudSync({
         setSyncMessage("Cloud sync is active on this device. Changes will auto-save.");
       })
       .catch((error) => {
+        if (!coordinator.isCurrent(token)) return;
         cloudSyncLoadKeyRef.current = "";
         setSyncState("error");
         setSyncMessage(error instanceof Error ? error.message : "Could not connect to cloud sync.");
       });
-  }, [syncKey]);
+  }, [syncKey, reconnectNonce]);
 
   useEffect(() => {
     if (!syncKey || !cloudSyncReadyRef.current) return;
     setSyncState("saving");
     setSyncMessage("Auto-saving changes to cloud...");
     const timer = window.setTimeout(() => {
-      saveWithConflictResolution(syncKey)
+      const token = coordinator.current();
+      if (!token || token.key !== syncKey || !cloudSyncReadyRef.current) return;
+      saveWithConflictResolution(token)
         .then((result) => {
-          if (result.resolved) {
+          if (result === "saved") {
             markSynced();
             setSyncState("saved");
             setSyncMessage("Cloud sync is up to date.");
-          } else {
+          } else if (result === "merged") {
             setSyncMessage("Merged newer cloud changes with this device. Re-saving...");
           }
         })
         .catch((error) => {
+          if (!coordinator.isCurrent(token)) return;
           setSyncState("error");
           setSyncMessage(error instanceof Error ? error.message : "Cloud auto-save failed.");
         });
