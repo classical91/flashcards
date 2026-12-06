@@ -331,3 +331,69 @@ export const carryMovedCardProgress = (
   });
   return touchProgress(next, { now });
 };
+
+/**
+ * Moves a whole deck to the end of another topic, stamped as edited now so
+ * the cloud merge files it under the new topic.
+ *
+ * Card ids only have to be unique within a topic, so any card whose id the
+ * new topic already uses is given a fresh one. Returns the old id -> new id of
+ * each renamed card, so the deck's progress can follow and the old ids can be
+ * tombstoned.
+ */
+export const moveDeckToSection = (
+  sections: DeckSection[],
+  deckId: string,
+  toSectionId: string,
+  now = Date.now(),
+) => {
+  const cardIdMap = new Map<string, string>();
+  const deck = findDeckById(sections, deckId);
+  const toSection = sections.find((section) => section.id === toSectionId);
+  if (!deck || !toSection || toSection.decks.some((d) => d.id === deckId)) {
+    return { sections, cardIdMap, moved: false };
+  }
+
+  const usedIds = new Set(toSection.decks.flatMap((d) => d.cards.map((card) => card.id)));
+  const cards = deck.cards.map((card) => {
+    if (!usedIds.has(card.id)) {
+      usedIds.add(card.id);
+      return card;
+    }
+    const id = createUniqueId(card.term, usedIds);
+    usedIds.add(id);
+    cardIdMap.set(card.id, id);
+    return touchCard({ ...card, id }, now);
+  });
+  const moved = touchDeck({ ...deck, cards }, now);
+
+  const nextSections = sections.map((section) => {
+    if (section.id === toSectionId) return { ...section, decks: [...section.decks, moved] };
+    if (section.decks.some((d) => d.id === deckId)) {
+      return { ...section, decks: section.decks.filter((d) => d.id !== deckId) };
+    }
+    return section;
+  });
+  return { sections: nextSections, cardIdMap, moved: true };
+};
+
+/** Rewrites one deck's progress for cards whose ids changed. */
+export const remapProgressCardIds = (
+  progress: DeckProgress,
+  cardIdMap: Map<string, string>,
+): DeckProgress => {
+  if (!cardIdMap.size) return progress;
+  const id = (cardId: string) => cardIdMap.get(cardId) ?? cardId;
+  const keys = <V>(map: Record<string, V> | undefined) =>
+    map && Object.fromEntries(Object.entries(map).map(([cardId, value]) => [id(cardId), value]));
+  return {
+    ...progress,
+    currentCardId: id(progress.currentCardId),
+    knownIds: progress.knownIds.map(id),
+    ...(progress.knownUpdatedAt ? { knownUpdatedAt: keys(progress.knownUpdatedAt) } : {}),
+    ...(progress.reviews ? { reviews: keys(progress.reviews) } : {}),
+    ...(progress.starredIds ? { starredIds: progress.starredIds.map(id) } : {}),
+    ...(progress.starredUpdatedAt ? { starredUpdatedAt: keys(progress.starredUpdatedAt) } : {}),
+    ...(progress.cardResetAt ? { cardResetAt: keys(progress.cardResetAt) } : {}),
+  };
+};

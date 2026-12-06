@@ -35,6 +35,8 @@ import {
   shuffleCards,
   carryMovedCardProgress,
   moveCardsBetweenDecks,
+  moveDeckToSection,
+  remapProgressCardIds,
   touchCard,
   touchDeck,
   touchProgress,
@@ -951,6 +953,47 @@ export default function App() {
     setToast("Deck updated.");
   };
 
+  const handleMoveDeck = (toSectionId: string) => {
+    if (!selectedDeck) return;
+    const target = librarySections.find((section) => section.id === toSectionId);
+    if (!target) return;
+    const now = Date.now();
+    const deckId = selectedDeck.id;
+    const { sections, cardIdMap, moved } = moveDeckToSection(
+      librarySections,
+      deckId,
+      toSectionId,
+      now,
+    );
+    if (!moved) return;
+    startTransition(() => {
+      setLibrarySections(sections);
+      if (cardIdMap.size) {
+        setDeckProgress((current) =>
+          current[deckId]
+            ? { ...current, [deckId]: remapProgressCardIds(current[deckId], cardIdMap) }
+            : current,
+        );
+        // Cards renamed to fit the new topic: tombstone the old ids so a
+        // device still holding the deck under its old topic doesn't add them
+        // back alongside the renamed copies.
+        setTombstones((current) =>
+          [...cardIdMap.keys()].reduce(
+            (next, cardId) => recordCardDeletion(next, deckId, cardId, now),
+            current,
+          ),
+        );
+        setStudyOrder((current) =>
+          current?.deckId === deckId
+            ? { deckId, cardIds: current.cardIds.map((id) => cardIdMap.get(id) ?? id) }
+            : current,
+        );
+        setCardEdits({});
+      }
+    });
+    setToast(`Moved ${selectedDeck.title} to ${target.title}.`);
+  };
+
   const showCopiedPopup = (message: string) => {
     window.clearTimeout(copiedPopupTimer.current);
     setCopiedPopup(message);
@@ -1692,6 +1735,7 @@ export default function App() {
         onAddSingleCard={handleAddSingleCard}
         onDeleteCard={handleDeleteCard}
         onMoveCards={handleMoveCards}
+        onMoveDeck={handleMoveDeck}
         librarySections={librarySections}
         onUpdateCard={handleUpdateCard}
         onUpdateDeckInfo={handleUpdateDeckInfo}

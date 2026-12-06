@@ -97,26 +97,45 @@ const mergeCards = (
     .map((card) => ({ ...card }));
 };
 
+/** Every deck on one side, by id, with the id of the section it is filed under. */
+type DeckIndex = Map<string, { deck: Deck; sectionId: string }>;
+
+const indexDecks = (sections: DeckSection[]): DeckIndex => {
+  const index: DeckIndex = new Map();
+  sections.forEach((section) =>
+    section.decks.forEach((deck) => {
+      if (!index.has(deck.id)) index.set(deck.id, { deck, sectionId: section.id });
+    }),
+  );
+  return index;
+};
+
 const mergeDecks = (
   sectionId: string,
   localDecks: Deck[],
   remoteDecks: Deck[],
   tombstones: Tombstones,
+  localIndex: DeckIndex,
+  remoteIndex: DeckIndex,
   claimedDeckIds: Set<string>,
 ): Deck[] => {
-  const local = byId(localDecks);
-  const remote = byId(remoteDecks);
   const sectionDeletedAt = containerDeletedAt(tombstones, sectionId);
   const merged: Deck[] = [];
 
   orderedIds(localDecks, remoteDecks).forEach((deckId) => {
-    // A deck listed by both sides under different sections is kept once, in
-    // whichever merged section reaches it first.
     if (claimedDeckIds.has(deckId)) return;
-    const localDeck = local.get(deckId);
-    const remoteDeck = remote.get(deckId);
+    // A deck is looked up on each side wherever that side files it, so moving
+    // a deck to another topic keeps both sides' cards. It lands in the topic
+    // of whichever copy is newer — moving stamps the deck — so a stale device
+    // can't pull it back to where it was.
+    const localEntry = localIndex.get(deckId);
+    const remoteEntry = remoteIndex.get(deckId);
+    const localDeck = localEntry?.deck;
+    const remoteDeck = remoteEntry?.deck;
     const winner = newerOf(localDeck, remoteDeck);
     if (!winner) return;
+    const homeSectionId = winner === localDeck ? localEntry?.sectionId : remoteEntry?.sectionId;
+    if (homeSectionId !== sectionId) return;
     if (isDeleted(tombstones.decks, deckId, Math.max(stamp(localDeck), stamp(remoteDeck)))) return;
     // Same rule one level up: a topic deleted and re-created under the same id
     // must not pull its old decks back off a stale device.
@@ -144,6 +163,8 @@ const mergeSectionLists = (
 ): DeckSection[] => {
   const local = byId(localSections);
   const remote = byId(remoteSections);
+  const localIndex = indexDecks(localSections);
+  const remoteIndex = indexDecks(remoteSections);
   const claimedDeckIds = new Set<string>();
   const merged: DeckSection[] = [];
 
@@ -164,6 +185,8 @@ const mergeSectionLists = (
         localSection?.decks ?? [],
         remoteSection?.decks ?? [],
         tombstones,
+        localIndex,
+        remoteIndex,
         claimedDeckIds,
       ),
     });
