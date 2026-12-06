@@ -1912,6 +1912,16 @@ button {
     flex: 1 1 100%;
   }
 
+  /* The move checkbox shares the term's line rather than taking one alone. */
+  .study-view .card-editor-select + .card-editor-term {
+    flex-basis: calc(100% - 22px);
+  }
+
+  .study-view .card-move-target {
+    font-size: 16px;
+    flex: 1 1 auto;
+  }
+
   /* Save and delete sit under the definition, right-aligned. */
   .study-view .card-editor-def + .mini-btn {
     margin-left: auto;
@@ -2176,6 +2186,52 @@ button {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
   margin-bottom: 4px;
+}
+
+.card-move-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.card-move-all {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  margin-right: auto;
+  cursor: pointer;
+}
+
+.card-move-target {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.card-move-all input,
+.card-editor-select {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.card-editor-select {
+  margin-top: 8px;
 }
 
 .card-editor-list {

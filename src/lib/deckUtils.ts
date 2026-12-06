@@ -1,4 +1,4 @@
-import { Deck, DeckSection, Flashcard } from "../data/deckBuilder";
+import { Deck, DeckSection, Flashcard, createUniqueId } from "../data/deckBuilder";
 import { DeckProgress } from "../data/librarySnapshot";
 import { DeckLastViewed } from "./types";
 
@@ -249,4 +249,85 @@ export const resetCardsProgress = (
     ),
     cardResetAt: { ...(progress.cardResetAt ?? {}), ...stamps },
   };
+};
+
+/**
+ * Moves cards from one deck to another, appended to the end of the target and
+ * stamped as edited now so the cloud merge takes the move.
+ *
+ * Card ids only have to be unique within a section, so a moved card keeps its
+ * id unless the target section already uses it; then it gets a fresh one.
+ * Returns the new sections and the old id -> new id of every card moved, so
+ * the caller can carry progress across and record the source-side deletes.
+ */
+export const moveCardsBetweenDecks = (
+  sections: DeckSection[],
+  fromDeckId: string,
+  toDeckId: string,
+  cardIds: Iterable<string>,
+  now = Date.now(),
+) => {
+  const idMap = new Map<string, string>();
+  const fromDeck = findDeckById(sections, fromDeckId);
+  const toSection = sections.find((section) => section.decks.some((deck) => deck.id === toDeckId));
+  if (!fromDeck || !toSection || fromDeckId === toDeckId) return { sections, idMap };
+
+  const wanted = new Set(cardIds);
+  const moving = fromDeck.cards.filter((card) => wanted.has(card.id));
+  if (!moving.length) return { sections, idMap };
+
+  const usedIds = new Set(
+    toSection.decks.flatMap((deck) =>
+      deck.cards
+        // Cards leaving this same section free their ids.
+        .filter((card) => !(deck.id === fromDeckId && wanted.has(card.id)))
+        .map((card) => card.id),
+    ),
+  );
+  const movedCards = moving.map((card) => {
+    const id = usedIds.has(card.id) ? createUniqueId(card.term, usedIds) : card.id;
+    usedIds.add(id);
+    idMap.set(card.id, id);
+    return touchCard({ ...card, id }, now);
+  });
+
+  const nextSections = sections.map((section) => ({
+    ...section,
+    decks: section.decks.map((deck) => {
+      if (deck.id === fromDeckId) {
+        return { ...deck, cards: deck.cards.filter((card) => !wanted.has(card.id)) };
+      }
+      if (deck.id === toDeckId) return { ...deck, cards: [...deck.cards, ...movedCards] };
+      return deck;
+    }),
+  }));
+  return { sections: nextSections, idMap };
+};
+
+/**
+ * Carries known marks, stars and review schedules of moved cards into the
+ * target deck's progress under their (possibly new) ids, stamped now so they
+ * merge per card like any other change.
+ */
+export const carryMovedCardProgress = (
+  fromProgress: DeckProgress | undefined,
+  toProgress: DeckProgress,
+  idMap: Map<string, string>,
+  now = Date.now(),
+): DeckProgress => {
+  if (!fromProgress || !idMap.size) return toProgress;
+  let next: DeckProgress = { ...toProgress };
+  const known = new Set(fromProgress.knownIds);
+  const starred = new Set(fromProgress.starredIds ?? []);
+  idMap.forEach((newId, oldId) => {
+    if (known.has(oldId) && !next.knownIds.includes(newId)) {
+      next = touchKnownCard({ ...next, knownIds: [...next.knownIds, newId] }, newId, now);
+    }
+    if (starred.has(oldId) && !(next.starredIds ?? []).includes(newId)) {
+      next = toggleStarredCard(next, newId, now);
+    }
+    const review = fromProgress.reviews?.[oldId];
+    if (review) next = { ...next, reviews: { ...(next.reviews ?? {}), [newId]: review } };
+  });
+  return touchProgress(next, { now });
 };

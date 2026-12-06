@@ -135,6 +135,10 @@ type StudyViewProps = {
   onAddCards: (mode: CardImportMode) => void;
   onAddSingleCard: () => void;
   onDeleteCard: (cardId: string) => void;
+  /** Moves the given cards out of this deck and onto the end of another. */
+  onMoveCards: (cardIds: string[], toDeckId: string) => void;
+  /** Every topic and deck, for the move destination picker. */
+  librarySections: DeckSection[];
   onUpdateCard: (cardId: string) => void;
   onUpdateDeckInfo: (info: { title: string; subtitle: string }) => void;
   /** Copies the list with a prompt to refresh its definitions and opens that AI. */
@@ -223,6 +227,8 @@ export function StudyView({
   onAddCards,
   onAddSingleCard,
   onDeleteCard,
+  onMoveCards,
+  librarySections,
   onUpdateCard,
   onUpdateDeckInfo,
   onExportToAI,
@@ -306,6 +312,37 @@ export function StudyView({
   const editorCards = isStudyingStarred
     ? selectedDeck.cards.filter((card) => starredCardIds.has(card.id))
     : selectedDeck.cards;
+
+  // Cards ticked in the editor for a move, and where they're going. Both
+  // start over when the deck or the editor changes.
+  const [moveSelection, setMoveSelection] = useState<Set<string>>(() => new Set());
+  const [moveTargetId, setMoveTargetId] = useState("");
+  useEffect(() => {
+    setMoveSelection(new Set());
+    setMoveTargetId("");
+  }, [selectedDeck.id, showCardEditor]);
+
+  const moveTargets = librarySections
+    .map((section) => ({
+      section,
+      decks: section.decks.filter((deck) => deck.id !== selectedDeck.id),
+    }))
+    .filter((group) => group.decks.length > 0);
+
+  const toggleMoveSelection = (cardId: string) =>
+    setMoveSelection((current) => {
+      const next = new Set(current);
+      if (next.has(cardId)) next.delete(cardId);
+      else next.add(cardId);
+      return next;
+    });
+
+  const moveSelectedCards = () => {
+    const ids = editorCards.filter((card) => moveSelection.has(card.id)).map((card) => card.id);
+    if (!ids.length || !moveTargetId) return;
+    onMoveCards(ids, moveTargetId);
+    setMoveSelection(new Set());
+  };
   const toolNoun = isStudyingStarred ? "starred" : null;
 
   return (
@@ -809,6 +846,49 @@ export function StudyView({
               />
               <button className="mini-btn" onClick={onAddSingleCard}>Add</button>
             </div>
+            {moveTargets.length > 0 && editorCards.length > 0 && (
+              <div className="card-move-bar">
+                <label className="card-move-all">
+                  <input
+                    type="checkbox"
+                    checked={editorCards.every((card) => moveSelection.has(card.id))}
+                    onChange={(e) =>
+                      setMoveSelection(
+                        e.target.checked ? new Set(editorCards.map((card) => card.id)) : new Set(),
+                      )
+                    }
+                    aria-label="Select all cards"
+                  />
+                  <span>
+                    {moveSelection.size ? `${moveSelection.size} selected` : "Select cards to move"}
+                  </span>
+                </label>
+                <select
+                  className="card-move-target"
+                  value={moveTargetId}
+                  onChange={(e) => setMoveTargetId(e.target.value)}
+                  aria-label="Deck to move the selected cards to"
+                >
+                  <option value="">Move to deck…</option>
+                  {moveTargets.map(({ section, decks }) => (
+                    <optgroup key={section.id} label={section.title}>
+                      {decks.map((deck) => (
+                        <option key={deck.id} value={deck.id}>
+                          {deck.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                <button
+                  className="mini-btn primary"
+                  disabled={!moveSelection.size || !moveTargetId}
+                  onClick={moveSelectedCards}
+                >
+                  Move
+                </button>
+              </div>
+            )}
             <div className="card-editor-list">
               {editorCards.map((card) => {
                 const edit = cardEdits[card.id];
@@ -817,6 +897,15 @@ export function StudyView({
                 const isDirty = !!edit;
                 return (
                   <div key={card.id} className="card-editor-row">
+                    {moveTargets.length > 0 && (
+                      <input
+                        type="checkbox"
+                        className="card-editor-select"
+                        checked={moveSelection.has(card.id)}
+                        onChange={() => toggleMoveSelection(card.id)}
+                        aria-label={`Select ${card.term} to move`}
+                      />
+                    )}
                     <input
                       className="card-editor-term"
                       value={term}

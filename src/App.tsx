@@ -33,6 +33,8 @@ import {
   applyStudyOrder,
   flattenDecks,
   shuffleCards,
+  carryMovedCardProgress,
+  moveCardsBetweenDecks,
   touchCard,
   touchDeck,
   touchProgress,
@@ -862,6 +864,48 @@ export default function App() {
     });
   };
 
+  const handleMoveCards = (cardIds: string[], toDeckId: string) => {
+    if (!selectedDeck || !cardIds.length) return;
+    const targetDeck = findDeckById(librarySections, toDeckId);
+    if (!targetDeck || targetDeck.id === selectedDeck.id) return;
+    const now = Date.now();
+    const fromDeckId = selectedDeck.id;
+    const { sections, idMap } = moveCardsBetweenDecks(
+      librarySections,
+      fromDeckId,
+      toDeckId,
+      cardIds,
+      now,
+    );
+    if (!idMap.size) return;
+    startTransition(() => {
+      setLibrarySections(sections);
+      setDeckProgress((current) => ({
+        ...current,
+        [toDeckId]: carryMovedCardProgress(
+          current[fromDeckId],
+          current[toDeckId] ?? createDeckProgress(targetDeck),
+          idMap,
+          now,
+        ),
+      }));
+      // The source side of a move is a delete: without the tombstones another
+      // device still holding the cards would merge them back into this deck.
+      setTombstones((current) =>
+        [...idMap.keys()].reduce(
+          (next, cardId) => recordCardDeletion(next, fromDeckId, cardId, now),
+          current,
+        ),
+      );
+    });
+    setCardEdits((prev) => {
+      const next = { ...prev };
+      idMap.forEach((_, cardId) => delete next[cardId]);
+      return next;
+    });
+    setToast(`Moved ${idMap.size} card${idMap.size === 1 ? "" : "s"} to ${targetDeck.title}.`);
+  };
+
   const handleUpdateCard = (cardId: string) => {
     if (!selectedDeck) return;
     const edits = cardEdits[cardId];
@@ -1647,6 +1691,8 @@ export default function App() {
         onAddCards={handleAddCards}
         onAddSingleCard={handleAddSingleCard}
         onDeleteCard={handleDeleteCard}
+        onMoveCards={handleMoveCards}
+        librarySections={librarySections}
         onUpdateCard={handleUpdateCard}
         onUpdateDeckInfo={handleUpdateDeckInfo}
         onExportToAI={handleExportToAI}
