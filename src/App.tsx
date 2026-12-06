@@ -1,4 +1,11 @@
-import { startTransition, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Deck,
   DeckSection,
@@ -80,7 +87,9 @@ import {
   loadSelectedDeckId,
   loadTheme,
   loadTombstones,
+  isPersistenceFailing,
   safeSetItem,
+  subscribePersistenceHealth,
 } from "./lib/storage";
 import {
   AccentColor,
@@ -174,6 +183,12 @@ export default function App() {
   const [isSharingDeck, setIsSharingDeck] = useState(false);
   const [showSyncPanel, setShowSyncPanel] = useState(false);
   const [backupMessage, setBackupMessage] = useState("");
+  // True while this browser is refusing to save (storage full or blocked).
+  const persistenceFailing = useSyncExternalStore(
+    subscribePersistenceHealth,
+    isPersistenceFailing,
+    () => false,
+  );
   const [showThemesPanel, setShowThemesPanel] = useState(false);
   const [view, setView] = useState<ViewState>(initialView);
   const [toast, setToast] = useState(
@@ -1546,6 +1561,17 @@ export default function App() {
 
   const globalOverlays = (
     <>
+      {persistenceFailing && (
+        <div className="storage-warning" role="alert">
+          <span>
+            This browser isn&rsquo;t saving your changes, so they could be lost when you close
+            the page. Download a backup to keep them.
+          </span>
+          <button type="button" onClick={handleDownloadBackup}>
+            Download backup
+          </button>
+        </div>
+      )}
       {copiedPopup && (
         <div className="copied-popup" role="status" aria-live="polite">
           <Icon name="check" size={18} />

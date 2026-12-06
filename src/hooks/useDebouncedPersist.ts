@@ -13,6 +13,10 @@ const serialize = (value: unknown) => (typeof value === "string" ? value : JSON.
  * Pending writes are flushed immediately when the page is hidden (`pagehide`
  * or `visibilitychange`) or when the component unmounts, so debouncing never
  * costs data on close or navigation.
+ *
+ * A value only counts as saved once the write succeeds. A failed write (quota
+ * full, storage blocked) is reported through safeSetItem's persistence health,
+ * which the app surfaces as a warning, and is retried on the next flush.
  */
 export function useDebouncedPersist(key: string, value: unknown, delay = 400) {
   const latestRef = useRef(value);
@@ -21,8 +25,7 @@ export function useDebouncedPersist(key: string, value: unknown, delay = 400) {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      safeSetItem(key, serialize(value));
-      savedRef.current = value;
+      if (safeSetItem(key, serialize(value))) savedRef.current = value;
     }, delay);
     return () => window.clearTimeout(timer);
   }, [key, value, delay]);
@@ -30,8 +33,7 @@ export function useDebouncedPersist(key: string, value: unknown, delay = 400) {
   useEffect(() => {
     const flush = () => {
       if (savedRef.current !== latestRef.current) {
-        safeSetItem(key, serialize(latestRef.current));
-        savedRef.current = latestRef.current;
+        if (safeSetItem(key, serialize(latestRef.current))) savedRef.current = latestRef.current;
       }
     };
     const onVisibilityChange = () => {

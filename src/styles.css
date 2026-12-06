@@ -3065,6 +3065,39 @@ button {
   animation: copied-popup-in 180ms ease-out;
 }
 
+/* Shown while localStorage refuses writes (full, or blocked by the browser). */
+.storage-warning {
+  position: fixed;
+  left: 50%;
+  top: calc(12px + env(safe-area-inset-top));
+  z-index: 1001;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(640px, calc(100vw - 24px));
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #fff4e5;
+  color: #5c3b00;
+  border: 1px solid #f0b85a;
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  transform: translateX(-50%);
+}
+
+.storage-warning button {
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #5c3b00;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 @keyframes copied-popup-in {
   from {
     opacity: 0;
