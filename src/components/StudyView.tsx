@@ -831,19 +831,20 @@ export function StudyView({
             </form>
             {otherTopics.length > 0 && (
               <div className="deck-topic-move">
-                <span className="deck-topic-move-label">
-                  Topic: <strong>{selectedSection.title}</strong>
-                </span>
+                <span className="deck-topic-move-label">Topic:</span>
                 <select
                   className="card-move-target"
-                  value={topicTargetId}
-                  onChange={(e) => setTopicTargetId(e.target.value)}
-                  aria-label="Topic to move this deck to"
+                  value={topicTargetId || selectedSection.id}
+                  onChange={(e) =>
+                    setTopicTargetId(e.target.value === selectedSection.id ? "" : e.target.value)
+                  }
+                  aria-label="Deck topic"
                 >
-                  <option value="">Move deck to topic…</option>
-                  {otherTopics.map((section) => (
+                  {librarySections.map((section) => (
                     <option key={section.id} value={section.id}>
-                      {section.title}
+                      {section.id === selectedSection.id
+                        ? `${section.title} (current)`
+                        : section.title}
                     </option>
                   ))}
                 </select>
