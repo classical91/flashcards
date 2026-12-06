@@ -13,6 +13,7 @@ import {
   toDateKey,
 } from "./server-daily-card.mjs";
 import { parseRecentLimit, resolveRecentCards } from "./server-recent-cards.mjs";
+import { clientAddress, createRateLimiter, readLimit } from "./server-rate-limit.mjs";
 
 process.on("uncaughtException", (error) => {
   console.error("Uncaught exception (kept alive):", error);
@@ -54,6 +55,8 @@ const generatedLibraryIdPattern = /^fc_[A-Za-z0-9]{16,}$/;
  */
 const allowCustomLibraryIds = process.env.ALLOW_CUSTOM_LIBRARY_IDS === "true";
 
+const requireLibraryRevision = process.env.REQUIRE_LIBRARY_REVISION === "true";
+
 const mayCreateLibrary = (libraryId) =>
   allowCustomLibraryIds || generatedLibraryIdPattern.test(libraryId);
 const memoryStore = new Map();
@@ -66,6 +69,68 @@ const adminSessionCookie = "flashcards_admin_session";
 const adminSessionLifetimeSeconds = 8 * 60 * 60;
 const adminListLimits = Object.freeze({ default: 100, max: 500 });
 
+// Per-client request budgets. Each is overridable through the environment
+// variable named beside it, and 0 turns that limit off. The defaults sit well
+// above what one person syncing a library uses — auto-save waits 900 ms after
+// each change, so even nonstop editing is about one save a second — while
+// stopping scripted floods, mass library or share creation, and password
+// guessing against /admin.
+const minute = 60 * 1000;
+const rateLimits = {
+  // GET on a library, its card of the day or recent cards, or a shared deck.
+  reads: createRateLimiter({
+    limit: readLimit(process.env, "RATE_LIMIT_READS_PER_MINUTE", 300),
+    windowMs: minute,
+  }),
+  // PUT on a library.
+  writes: createRateLimiter({
+    limit: readLimit(process.env, "RATE_LIMIT_WRITES_PER_MINUTE", 120),
+    windowMs: minute,
+  }),
+  // Brand-new cloud libraries. Saving to one that exists never counts.
+  libraryCreates: createRateLimiter({
+    limit: readLimit(process.env, "RATE_LIMIT_LIBRARY_CREATES_PER_HOUR", 20),
+    windowMs: 60 * minute,
+  }),
+  // New share links.
+  shareCreates: createRateLimiter({
+    limit: readLimit(process.env, "RATE_LIMIT_SHARE_CREATES_PER_HOUR", 30),
+    windowMs: 60 * minute,
+  }),
+  // Failed admin sign-ins. Only failures count, and a success clears them.
+  adminLoginFailures: createRateLimiter({
+    limit: readLimit(process.env, "RATE_LIMIT_ADMIN_LOGIN_FAILURES", 5),
+    windowMs: 15 * minute,
+  }),
+};
+
+// Prune expired counters so idle clients don't accumulate. unref() keeps the
+// timer from holding the process open.
+setInterval(() => {
+  for (const limiter of Object.values(rateLimits)) limiter.prune();
+}, 5 * minute).unref();
+
+// Railway (and most hosts) sit behind a proxy, so the client address comes
+// from X-Forwarded-For there. TRUST_PROXY=true/false overrides the guess.
+const trustProxy =
+  process.env.TRUST_PROXY === "true" ||
+  (process.env.TRUST_PROXY !== "false" &&
+    Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_ENVIRONMENT_NAME));
+
+/** Counts one request against `limiter`; false once the client is over it. */
+const isWithinRateLimit = (limiter, request) =>
+  limiter.limit === 0 || limiter.hit(clientAddress(request, trustProxy)).allowed;
+
+const sendRateLimited = (response, limiter, request, message) => {
+  const verdict = limiter.peek(clientAddress(request, trustProxy));
+  response.setHeader("Retry-After", String(verdict.retryAfterSeconds));
+  return sendJson(response, 429, {
+    error: "rate_limited",
+    message,
+    retryAfterSeconds: verdict.retryAfterSeconds,
+  });
+};
+
 let pool = process.env.DATABASE_URL
   ? new Pool({
       connectionString: process.env.DATABASE_URL,
@@ -74,8 +139,23 @@ let pool = process.env.DATABASE_URL
     })
   : null;
 
+const allowMemoryStorage = process.env.ALLOW_MEMORY_STORAGE === "true";
+const isProduction = process.env.NODE_ENV === "production";
+
 let storageKind = pool ? "postgres" : "memory";
 let dbInitFailed = false;
+
+// A production server with no DATABASE_URL would otherwise accept every cloud
+// save into process memory and silently drop it on the next restart or deploy.
+// Refuse the API instead (health reports 503), exactly as when the database is
+// configured but unreachable. ALLOW_MEMORY_STORAGE=true is the deliberate opt-in.
+if (!pool && isProduction && !allowMemoryStorage) {
+  console.error(
+    "DATABASE_URL is required in production. Set ALLOW_MEMORY_STORAGE=true to allow in-memory storage.",
+  );
+  dbInitFailed = true;
+  storageKind = "unavailable";
+}
 
 const initializeDatabase = async () => {
   if (!pool) {
@@ -142,9 +222,7 @@ const databaseReady = Promise.race([initDbPromise, initTimeoutPromise]).catch((e
   });
   pool = null;
 
-  const allowMemoryFallback = process.env.ALLOW_MEMORY_STORAGE === "true";
-
-  if (process.env.NODE_ENV === "production" && !allowMemoryFallback) {
+  if (isProduction && !allowMemoryStorage) {
     console.error(
       "DATABASE_URL is required in production. Set ALLOW_MEMORY_STORAGE=true to allow in-memory fallback.",
     );
@@ -718,7 +796,7 @@ const saveToMemory = (libraryId, snapshot, expectedRevision, allowCreate) => {
   const updatedAt = new Date().toISOString();
   const record = { snapshot, updatedAt, revision: nextRevision };
   memoryStore.set(libraryId, record);
-  return record;
+  return { ...record, created: !existing };
 };
 
 const saveLibrarySnapshot = async (
@@ -737,6 +815,12 @@ const saveLibrarySnapshot = async (
     return saveToMemory(libraryId, snapshot, expectedRevision, allowCreate);
   }
 
+  const toRecord = (row) => ({
+    snapshot: row.data,
+    updatedAt: row.updated_at,
+    revision: row.revision,
+  });
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -744,47 +828,78 @@ const saveLibrarySnapshot = async (
       `SELECT data, updated_at, revision FROM library_snapshots WHERE library_id = $1 FOR UPDATE`,
       [libraryId],
     );
-    if (!existing.rowCount && !allowCreate) {
+
+    if (existing.rowCount) {
+      const current = existing.rows[0];
+
+      if (expectedRevision !== null && current.revision !== expectedRevision) {
+        await client.query("ROLLBACK");
+        return { conflict: true, current: toRecord(current) };
+      }
+
+      // The row is locked FOR UPDATE, so nothing can change it between the
+      // check above and this write.
+      const result = await client.query(
+        `
+          UPDATE library_snapshots
+          SET data = $2::jsonb, updated_at = NOW(), revision = revision + 1
+          WHERE library_id = $1
+          RETURNING updated_at, revision
+        `,
+        [libraryId, JSON.stringify(snapshot)],
+      );
+      await client.query("COMMIT");
+
+      return {
+        snapshot,
+        updatedAt: result.rows[0].updated_at,
+        revision: result.rows[0].revision,
+        created: false,
+      };
+    }
+
+    if (!allowCreate) {
       await client.query("ROLLBACK");
       return { rejected: true };
     }
 
-    const currentRevision = existing.rowCount ? existing.rows[0].revision : 0;
-
-    if (expectedRevision !== null && currentRevision !== expectedRevision) {
+    if (expectedRevision !== null && expectedRevision !== 0) {
+      // The caller believes a library exists that does not (deleted by an
+      // admin, say). Let it merge against nothing rather than recreate blind.
       await client.query("ROLLBACK");
-      return {
-        conflict: true,
-        current: existing.rowCount
-          ? {
-              snapshot: existing.rows[0].data,
-              updatedAt: existing.rows[0].updated_at,
-              revision: existing.rows[0].revision,
-            }
-          : null,
-      };
+      return { conflict: true, current: null };
     }
 
-    const nextRevision = currentRevision + 1;
-    const result = await client.query(
+    // There is no row to lock yet, so two first saves can both get here. DO
+    // NOTHING makes the loser's insert a no-op (Postgres waits for the winner
+    // to commit before deciding), and the loser then reports a conflict with
+    // the winner's snapshot instead of overwriting it.
+    const inserted = await client.query(
       `
         INSERT INTO library_snapshots (library_id, data, updated_at, revision)
-        VALUES ($1, $2::jsonb, NOW(), $3)
-        ON CONFLICT (library_id)
-        DO UPDATE SET
-          data = EXCLUDED.data,
-          updated_at = NOW(),
-          revision = EXCLUDED.revision
+        VALUES ($1, $2::jsonb, NOW(), 1)
+        ON CONFLICT (library_id) DO NOTHING
         RETURNING updated_at, revision
       `,
-      [libraryId, JSON.stringify(snapshot), nextRevision],
+      [libraryId, JSON.stringify(snapshot)],
     );
+
+    if (!inserted.rowCount) {
+      await client.query("ROLLBACK");
+      const winner = await pool.query(
+        `SELECT data, updated_at, revision FROM library_snapshots WHERE library_id = $1`,
+        [libraryId],
+      );
+      return { conflict: true, current: winner.rowCount ? toRecord(winner.rows[0]) : null };
+    }
+
     await client.query("COMMIT");
 
     return {
       snapshot,
-      updatedAt: result.rows[0].updated_at,
-      revision: result.rows[0].revision,
+      updatedAt: inserted.rows[0].updated_at,
+      revision: inserted.rows[0].revision,
+      created: true,
     };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -1200,6 +1315,18 @@ const handleApiRequest = async (
         });
       }
 
+      const loginClient = clientAddress(request, trustProxy);
+      const loginLimiter = rateLimits.adminLoginFailures;
+
+      if (loginLimiter.limit > 0 && !loginLimiter.peek(loginClient).allowed) {
+        return sendRateLimited(
+          response,
+          loginLimiter,
+          request,
+          "Too many failed sign-in attempts. Wait a few minutes and try again.",
+        );
+      }
+
       let credentials;
       try {
         credentials = await readJsonBody(request);
@@ -1220,12 +1347,14 @@ const handleApiRequest = async (
       );
 
       if (!validUsername || !validPassword) {
+        if (loginLimiter.limit > 0) loginLimiter.hit(loginClient);
         return sendJson(response, 401, {
           error: "invalid_credentials",
           message: "The username or password is incorrect.",
         });
       }
 
+      loginLimiter.reset(loginClient);
       response.setHeader(
         "Set-Cookie",
         adminCookieHeader(request, createAdminSession(), adminSessionLifetimeSeconds),
@@ -1378,6 +1507,15 @@ const handleApiRequest = async (
   }
 
   if (pathname === "/api/shared-decks" && request.method === "POST") {
+    if (!isWithinRateLimit(rateLimits.shareCreates, request)) {
+      return sendRateLimited(
+        response,
+        rateLimits.shareCreates,
+        request,
+        "Too many share links were created from this connection. Try again later.",
+      );
+    }
+
     const body = await readJsonBody(request);
     const validation = validateSharedDeckRequest(body);
 
@@ -1403,6 +1541,20 @@ const handleApiRequest = async (
       updatedAt: record.updatedAt,
       storage: storageKind,
     });
+  }
+
+  // One read budget covers every public GET that takes a sync key or share id.
+  if (
+    request.method === "GET" &&
+    (pathname.startsWith("/api/libraries/") || pathname.startsWith("/api/shared-decks/")) &&
+    !isWithinRateLimit(rateLimits.reads, request)
+  ) {
+    return sendRateLimited(
+      response,
+      rateLimits.reads,
+      request,
+      "Too many requests from this connection. Wait a minute and try again.",
+    );
   }
 
   const sharedDeckMatch = pathname.match(/^\/api\/shared-decks\/([A-Za-z0-9_-]{1,200})$/);
@@ -1606,6 +1758,15 @@ const handleApiRequest = async (
   }
 
   if (request.method === "PUT") {
+    if (!isWithinRateLimit(rateLimits.writes, request)) {
+      return sendRateLimited(
+        response,
+        rateLimits.writes,
+        request,
+        "Too many saves from this connection. Wait a minute and try again.",
+      );
+    }
+
     let body;
     try {
       body = await readJsonBody(request);
@@ -1642,12 +1803,39 @@ const handleApiRequest = async (
       expectedRevision = parsed;
     }
 
+    // Without If-Match a PUT replaces whatever is in the cloud, including
+    // another device's unsynced changes. This app always sends it; set
+    // REQUIRE_LIBRARY_REVISION=true once every other writer does too.
+    if (expectedRevision === null && requireLibraryRevision) {
+      return sendJson(response, 428, {
+        error: "revision_required",
+        message:
+          "Send If-Match with the library revision you last loaded (0 for a new library). Load the library first if you do not have one.",
+      });
+    }
+
+    const createClient = clientAddress(request, trustProxy);
+    const createLimiter = rateLimits.libraryCreates;
+    const withinCreateQuota = createLimiter.limit === 0 || createLimiter.peek(createClient).allowed;
     const record = await saveLibrarySnapshot(
       libraryId,
       body,
       expectedRevision,
-      mayCreateLibrary(libraryId),
+      mayCreateLibrary(libraryId) && withinCreateQuota,
     );
+
+    if (record.created && createLimiter.limit > 0) {
+      createLimiter.hit(createClient);
+    }
+
+    if (record.rejected && mayCreateLibrary(libraryId) && !withinCreateQuota) {
+      return sendRateLimited(
+        response,
+        createLimiter,
+        request,
+        "Too many new cloud libraries were created from this connection. Try again later.",
+      );
+    }
 
     if (record.rejected) {
       return sendJson(response, 403, {
@@ -1727,4 +1915,7 @@ const server = createServer(async (request, response) => {
 
 server.listen(port, "0.0.0.0", () => {
   console.log(`Serving ${distPath} with ${storageKind} storage on port ${port}`);
+  if (storageKind === "memory") {
+    console.warn("Cloud libraries are held in memory and will be lost when the server restarts.");
+  }
 });
