@@ -59,6 +59,15 @@ describe("persistence health", () => {
     expect(isPersistenceFailing()).toBe(false);
   });
 
+  it("reads back what is stored", () => {
+    // It once called itself instead of localStorage: the stack overflow was
+    // caught as "blocked storage", so every load came back empty and the app
+    // started from the starter decks on every visit.
+    installStorage({ getItem: (key: string) => (key === "saved" ? "value" : null) });
+    expect(safeGetItem("saved")).toBe("value");
+    expect(safeGetItem("missing")).toBeNull();
+  });
+
   it("reads blocked storage as empty instead of throwing", () => {
     installStorage({
       getItem: () => {

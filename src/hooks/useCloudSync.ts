@@ -39,6 +39,11 @@ export type CloudSync = {
   onGenerateSyncKey: () => void;
   onLoadFromCloud: () => void;
   onSaveToCloud: () => void;
+  /**
+   * The sync key of the cloud library this device uses, whether it is still
+   * connecting or already connected; null without one.
+   */
+  librarySyncKey: string | null;
   /** The sync key whose cloud library this device is connected to, if any. */
   connectedSyncKey: string | null;
   /**
@@ -358,6 +363,7 @@ export function useCloudSync({
     onGenerateSyncKey,
     onLoadFromCloud,
     onSaveToCloud,
+    librarySyncKey: syncKey || null,
     connectedSyncKey,
     syncGeneration,
   };

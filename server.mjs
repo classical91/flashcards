@@ -8,6 +8,7 @@ import {
   isCanonicalDateKey,
   oldestCanonicalDateKey,
   parseDateKey,
+  DailyCardConflictError,
   resolveCanonicalDailyCard,
   resolveDailyCard,
   toDateKey,
@@ -912,7 +913,11 @@ const saveLibrarySnapshot = async (
 const getDailyCardSelectionFromMemory = (libraryId, dateKey) =>
   memoryDailyCardStore.get(libraryId)?.get(dateKey) ?? null;
 
-const claimDailyCardSelectionInMemory = (libraryId, dateKey, expected, next) => {
+const claimDailyCardSelectionInMemory = (libraryId, dateKey, expected, next, revision) => {
+  // Same rule as the Postgres claim: only against the library's newest revision.
+  if ((memoryStore.get(libraryId)?.revision ?? null) !== revision) {
+    return getDailyCardSelectionFromMemory(libraryId, dateKey);
+  }
   let byDate = memoryDailyCardStore.get(libraryId);
   if (!byDate) {
     byDate = new Map();
@@ -955,16 +960,24 @@ const getDailyCardSelection = async (libraryId, dateKey) => {
 
 /**
  * Compare-and-swap on one library's pick for one date: writes `next` only if
- * what is stored still equals `expected` (null meaning nothing is stored yet),
- * then returns whatever is stored. Two first requests racing each other both
- * come back with the same row — one wrote it, the other read it.
+ * what is stored still equals `expected` (null meaning nothing is stored yet)
+ * and `revision` is still the library's newest revision, then returns whatever
+ * is stored. Two first requests racing each other both come back with the
+ * same row — one wrote it, the other read it.
+ *
+ * The revision check takes a share lock on the library's row, so it waits for
+ * a save already in progress (saveLibrarySnapshot holds the row FOR UPDATE)
+ * and then sees the revision that save committed; a save that starts after it
+ * waits for the claim instead. Either way the pick is only ever decided
+ * against the library as it really stands, never against a copy a save has
+ * just replaced. Nothing is written to the library itself.
  */
-const claimDailyCardSelection = async (libraryId, dateKey, expected, next) => {
-  if (!pool) return claimDailyCardSelectionInMemory(libraryId, dateKey, expected, next);
+const claimDailyCardSelection = async (libraryId, dateKey, expected, next, revision) => {
+  if (!pool) return claimDailyCardSelectionInMemory(libraryId, dateKey, expected, next, revision);
 
   await databaseReady;
 
-  if (!pool) return claimDailyCardSelectionInMemory(libraryId, dateKey, expected, next);
+  if (!pool) return claimDailyCardSelectionInMemory(libraryId, dateKey, expected, next, revision);
 
   const result = expected
     ? await pool.query(
@@ -972,18 +985,28 @@ const claimDailyCardSelection = async (libraryId, dateKey, expected, next) => {
           UPDATE daily_card_selections
           SET deck_id = $3, card_id = $4, selected_at = NOW()
           WHERE library_id = $1 AND date_key = $2 AND deck_id = $5 AND card_id = $6
+            AND EXISTS (
+              SELECT 1 FROM library_snapshots
+              WHERE library_id = $1 AND revision = $7
+              FOR SHARE
+            )
           RETURNING deck_id, card_id
         `,
-        [libraryId, dateKey, next.deckId, next.cardId, expected.deckId, expected.cardId],
+        [libraryId, dateKey, next.deckId, next.cardId, expected.deckId, expected.cardId, revision],
       )
     : await pool.query(
         `
           INSERT INTO daily_card_selections (library_id, date_key, deck_id, card_id)
-          VALUES ($1, $2, $3, $4)
+          SELECT $1, $2, $3, $4
+          WHERE EXISTS (
+            SELECT 1 FROM library_snapshots
+            WHERE library_id = $1 AND revision = $5
+            FOR SHARE
+          )
           ON CONFLICT (library_id, date_key) DO NOTHING
           RETURNING deck_id, card_id
         `,
-        [libraryId, dateKey, next.deckId, next.cardId],
+        [libraryId, dateKey, next.deckId, next.cardId, revision],
       );
 
   if (!result.rowCount) return getDailyCardSelection(libraryId, dateKey);
@@ -1654,12 +1677,23 @@ const handleApiRequest = async (
       });
     }
 
-    const resolved = isCanonicalDateKey(dateKey)
-      ? await resolveCanonicalDailyCard(record.snapshot, dateKey, {
-          get: (key) => getDailyCardSelection(libraryId, key),
-          claim: (key, expected, next) => claimDailyCardSelection(libraryId, key, expected, next),
-        })
-      : resolveDailyCard(record.snapshot, dateKey);
+    let resolved;
+    try {
+      resolved = isCanonicalDateKey(dateKey)
+        ? await resolveCanonicalDailyCard(record, dateKey, {
+            get: (key) => getDailyCardSelection(libraryId, key),
+            claim: (key, expected, next, revision) =>
+              claimDailyCardSelection(libraryId, key, expected, next, revision),
+            load: () => getLibrarySnapshot(libraryId),
+          })
+        : resolveDailyCard(record.snapshot, dateKey);
+    } catch (error) {
+      if (!(error instanceof DailyCardConflictError)) throw error;
+      // The library is being written faster than the pick can settle. Saying
+      // so beats answering with a card other devices may not be shown.
+      response.setHeader("Retry-After", "1");
+      return sendJson(response, 503, { error: error.code, message: error.message });
+    }
 
     if (!resolved) {
       return sendJson(response, 200, {

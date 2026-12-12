@@ -6,14 +6,20 @@ export type DailyCardRef = {
   deckId: string;
   cardId: string;
   /**
-   * True once the cloud has said this is the day's card. The server keeps one
-   * pick per library per date (see server-daily-card.mjs), so a confirmed pick
-   * is the card every device and Main Hub are showing. Without it the pick is
-   * this device's own — made offline, before the cloud answered, or saved by a
-   * version of the app that predates the canonical pick — and the cloud's
-   * answer replaces it as soon as one arrives.
+   * Which cloud library said this is the day's card, as libraryFingerprint of
+   * its sync key. The server keeps one pick per library per date (see
+   * server-daily-card.mjs), so a pick confirmed by the library this device is
+   * connected to is the card every device and Main Hub are showing for it.
+   *
+   * A confirmation belongs to one library only. Two libraries can hold the
+   * same deck and card ids — the built-in decks, a deck shared between them —
+   * so "this card exists here" says nothing about whose pick it is. A pick
+   * confirmed by another library, or not confirmed at all (made offline,
+   * before the cloud answered, or saved by an older version of the app), is
+   * this device's own, and the cloud's answer replaces it as soon as one
+   * arrives.
    */
-  confirmed?: boolean;
+  confirmedBy?: string;
 };
 
 /**
@@ -69,28 +75,45 @@ export const pickDailyCard = (
   return { dateKey, ...pool[hashString(dateKey) % pool.length] };
 };
 
+/**
+ * Names a cloud library without holding its sync key. The key is the library's
+ * only credential, and the confirmed pick is saved in this browser's storage,
+ * so the pick carries a short one-way hash of the key instead: enough to tell
+ * this device's libraries apart, useless for opening any of them.
+ */
+export const libraryFingerprint = (syncKey: string) =>
+  `lib_${hashString(`flashcards-library:${syncKey}`).toString(36)}`;
+
 export const parseDailyCard = (value: unknown): DailyCardRef | null => {
   if (!value || typeof value !== "object") return null;
-  const { dateKey, deckId, cardId, confirmed } = value as Record<string, unknown>;
+  const { dateKey, deckId, cardId, confirmedBy } = value as Record<string, unknown>;
   if (typeof dateKey !== "string" || typeof deckId !== "string" || typeof cardId !== "string") {
     return null;
   }
-  return confirmed === true ? { dateKey, deckId, cardId, confirmed } : { dateKey, deckId, cardId };
+  // A pick saved with the old `confirmed: true` does not say which library
+  // confirmed it, so it loads as this device's own and is asked about again.
+  return typeof confirmedBy === "string" && confirmedBy
+    ? { dateKey, deckId, cardId, confirmedBy }
+    : { dateKey, deckId, cardId };
 };
 
 /**
- * Reads the daily-card endpoint's answer as a confirmed reference for
- * `dateKey`, or null when it has no card for that day (an empty library, no
+ * Reads the daily-card endpoint's answer as `library`'s confirmed reference
+ * for `dateKey`, or null when it has no card for that day (an empty library, no
  * cloud library, or an answer for some other date).
  */
-export const parseCanonicalDailyCard = (payload: unknown, dateKey: string): DailyCardRef | null => {
+export const parseCanonicalDailyCard = (
+  payload: unknown,
+  dateKey: string,
+  library: string,
+): DailyCardRef | null => {
   if (!payload || typeof payload !== "object") return null;
   const { dateKey: answeredFor, card, deck } = payload as Record<string, unknown>;
   if (answeredFor !== dateKey) return null;
   const cardId = (card as { id?: unknown } | null | undefined)?.id;
   const deckId = (deck as { id?: unknown } | null | undefined)?.id;
   if (typeof cardId !== "string" || typeof deckId !== "string") return null;
-  return { dateKey, deckId, cardId, confirmed: true };
+  return { dateKey, deckId, cardId, confirmedBy: library };
 };
 
 /** Whether the reference still points at a card in this library. */
@@ -102,9 +125,22 @@ export const dailyCardExists = (sections: DeckSection[], ref: DailyCardRef | nul
     ),
   );
 
-/** True when the cloud has confirmed this reference as `dateKey`'s card. */
-export const isConfirmedFor = (ref: DailyCardRef | null, dateKey: string) =>
-  !!ref && ref.dateKey === dateKey && ref.confirmed === true;
+/**
+ * True when `library` — the cloud library this device uses, as a
+ * libraryFingerprint — has confirmed this reference as `dateKey`'s card. With
+ * no cloud library nothing is confirmed.
+ */
+export const isConfirmedFor = (ref: DailyCardRef | null, dateKey: string, library: string | null) =>
+  !!ref && !!library && ref.dateKey === dateKey && ref.confirmedBy === library;
+
+/**
+ * True when the reference is another cloud library's confirmed pick. It may
+ * name a card this library has too, but it is not this library's pick, so it
+ * is set aside rather than shown — see useDailyCard. Without a cloud library a
+ * pick confirmed earlier is simply this device's pick and stays.
+ */
+export const isConfirmedByAnotherLibrary = (ref: DailyCardRef | null, library: string | null) =>
+  !!ref?.confirmedBy && !!library && ref.confirmedBy !== library;
 
 /**
  * Which pick this device should hold once the cloud has answered.

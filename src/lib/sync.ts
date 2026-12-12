@@ -1,6 +1,6 @@
 import { LibrarySnapshot } from "../data/librarySnapshot";
 import { syncKeyPattern } from "./constants";
-import { DailyCardRef, parseCanonicalDailyCard } from "./dailyCard";
+import { DailyCardRef, libraryFingerprint, parseCanonicalDailyCard } from "./dailyCard";
 
 export const normalizeSyncKey = (value: string) => value.trim();
 export const isSyncKeyValid = (value: string) => syncKeyPattern.test(value);
@@ -99,7 +99,9 @@ export const saveSnapshotToCloud = async (
 /**
  * The cloud's Card of the Day for `dateKey` — the same answer Main Hub's Daily
  * Dashboard gets. Only ids are kept: the card is shown from this device's own
- * copy of the library, so a renamed deck reads the way it does here.
+ * copy of the library, so a renamed deck reads the way it does here. The
+ * answer is stamped with the library it came from (see libraryFingerprint), so
+ * it can never pass for another library's pick.
  */
 export const fetchCanonicalDailyCard = async (
   activeSyncKey: string,
@@ -112,5 +114,5 @@ export const fetchCanonicalDailyCard = async (
     typeof AbortSignal.timeout === "function" ? { signal: AbortSignal.timeout(8000) } : {},
   );
   if (!response.ok) throw new Error(await getFetchErrorMessage(response));
-  return parseCanonicalDailyCard(await response.json(), dateKey);
+  return parseCanonicalDailyCard(await response.json(), dateKey, libraryFingerprint(activeSyncKey));
 };

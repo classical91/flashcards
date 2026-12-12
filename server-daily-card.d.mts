@@ -49,17 +49,27 @@ export declare const oldestCanonicalDateKey: (now?: Date) => string;
 
 export type StoredDailyCard = { deckId: string; cardId: string };
 
+export type DailyCardLibrary = { snapshot: unknown; revision?: number | null };
+
 export type DailyCardStore = {
   get: (dateKey: string) => Promise<StoredDailyCard | null>;
   claim: (
     dateKey: string,
     expected: StoredDailyCard | null,
     next: StoredDailyCard,
+    revision: number | null,
   ) => Promise<StoredDailyCard | null>;
+  load: () => Promise<DailyCardLibrary | null>;
 };
 
+export declare const DAILY_CARD_ATTEMPTS: number;
+
+export declare class DailyCardConflictError extends Error {
+  readonly code: "daily_card_conflict";
+}
+
 export declare const resolveCanonicalDailyCard: (
-  snapshot: unknown,
+  library: DailyCardLibrary | null,
   dateKey: string,
   store: DailyCardStore,
 ) => Promise<ResolvedDailyCard | null>;

@@ -281,6 +281,24 @@ than the library snapshot, so asking never bumps the library's revision and
 never causes a sync conflict. Concurrent first requests go through a
 compare-and-swap on `(library_id, date_key)`, so they all end up on one card.
 
+A request reads the library first and the pick second, so a save can land in
+between. To stop a request acting on a copy of the library that has just been
+replaced, every write of the pick — the first one and any replacement — also
+checks that the library's revision is still the one the request read. In
+Postgres that check takes a share lock on the library's row, so it waits for a
+save already in progress and cannot be overtaken by one. A request whose check
+fails reads the library and the pick again and decides afresh. In practice,
+that means:
+
+- A card deleted on one device and restored on another before anyone asks is
+  not replaced, and a restore can't bring a replaced card back into the slot.
+- Requests made while study progress is being saved all get the same card.
+- If a request still can't settle after five rounds, because the library is
+  being written faster than it can be read, the route answers
+  `503 {"error": "daily_card_conflict"}` with `Retry-After: 1`. It never
+  answers with a card other than the stored one. Main Hub treats a 503 as a
+  temporary failure.
+
 Only dates within two days of the server's own UTC date are stored. That range
 covers every time zone's "today". Other dates are worked out fresh, as before,
 and nothing is stored for them. Stored picks older than that range are pruned,
@@ -296,6 +314,19 @@ this one browser's guess. As a result, a device whose old pin differs switches
 once, the first time it connects after upgrading. Study progress is never part
 of this exchange, so reconnecting can't lose any.
 
+A confirmation belongs to one library. The saved pick records which library
+confirmed it as a short one-way hash of the sync key (`libraryFingerprint`),
+never the key itself. Two libraries can share deck and card ids (the built-in
+decks always do), so a matching card id proves nothing about whose pick it is.
+When the device switches to another sync key, the previous library's pick is
+set aside and the new library is asked for its own. Nothing is shown until it
+answers. If it can't answer (offline, or the server is down), the card shown is
+this device's own pick for the new library, marked **Not synced yet**, and
+never the previous library's. A slow answer from a library the device has
+already left is dropped. After a refresh, a saved confirmation counts only for
+the library that gave it. A pick saved by an older version with only
+`confirmed: true` loads as unconfirmed and is asked about again.
+
 Things this route deliberately does **not** do:
 
 - It never returns anything but the one card, its deck's title, and its topic's
@@ -310,11 +341,13 @@ itself — anyone holding it can already read everything, so this route grants
 nothing new. A library that does not exist answers `200` with
 `{"exists": false, "card": null}` rather than confirming or denying a key.
 
-One behaviour to know about if you are comparing the two: the app pins the day's
-first pick in `localStorage` and keeps it for the rest of that day, so marking a
-card known at 2pm does not change what the app shows. This route recomputes on
-every call. They agree on the first computation of a day and can differ after
-the library changes within it.
+The concurrency tests in `src/__tests__/dailyCardPostgres.test.ts` run the
+route against a real PostgreSQL and use row locks to force these races. They
+are skipped unless a throwaway database is given:
+
+```bash
+DAILY_CARD_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npx vitest run dailyCardPostgres
+```
 
 ## Sharing a deck
 

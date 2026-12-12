@@ -85,7 +85,7 @@ export const safeSetItem = (key: string, value: string): boolean => {
 export const safeGetItem = (key: string): string | null => {
   if (typeof window === "undefined") return null;
   try {
-    return safeGetItem(key);
+    return window.localStorage.getItem(key);
   } catch {
     return null;
   }

@@ -67,6 +67,8 @@ type HomeViewProps = {
   onCreateSection: () => void;
   // Card of the day
   dailyCard: { deck: Deck; card: Flashcard; section: DeckSection | null } | null;
+  /** "unverified" when a cloud library is set up but has not confirmed the card. */
+  dailyCardStatus: "cloud" | "unverified" | "local";
   // Today's reviews
   reviewSummary: {
     totalDue: number;
@@ -137,6 +139,7 @@ export function HomeView({
   setSectionComposerMessage,
   onCreateSection,
   dailyCard,
+  dailyCardStatus,
   reviewSummary,
   onStartReview,
 }: HomeViewProps) {
@@ -543,6 +546,14 @@ export function HomeView({
                 <span className="daily-card-source">{dailyCard.section.title}</span>
               )}
             </div>
+            {dailyCardStatus === "unverified" && (
+              <span
+                className="daily-card-status"
+                title="Picked on this device. Your other devices may show a different deck until this one syncs."
+              >
+                Not synced yet — this device's pick
+              </span>
+            )}
             <button
               className="daily-card-face"
               onClick={() => openDeck(dailyCard.deck.id)}
