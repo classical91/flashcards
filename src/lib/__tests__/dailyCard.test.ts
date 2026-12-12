@@ -3,7 +3,9 @@ import { DeckSection } from "../../data/deckBuilder";
 import { DeckProgress } from "../../data/librarySnapshot";
 import {
   dailyCardExists,
+  isConfirmedByAnotherLibrary,
   isConfirmedFor,
+  libraryFingerprint,
   parseCanonicalDailyCard,
   parseDailyCard,
   pickDailyCard,
@@ -13,6 +15,9 @@ import {
 // The server's copy of this rule, checked against the app's at the bottom of
 // this file. See the header of server-daily-card.mjs for why a copy exists.
 import {
+  DAILY_CARD_ATTEMPTS,
+  DailyCardConflictError,
+  type DailyCardLibrary,
   type DailyCardStore,
   type StoredDailyCard,
   isCanonicalDateKey,
@@ -128,12 +133,24 @@ describe("parseDailyCard", () => {
     expect(parseDailyCard(ref)).toEqual(ref);
   });
 
-  it("keeps the cloud's confirmation, and nothing that merely looks like one", () => {
+  it("keeps which library confirmed it, and nothing that merely looks like one", () => {
     const ref = { dateKey: "2026-07-27", deckId: "deck-1", cardId: "c1" };
-    expect(parseDailyCard({ ...ref, confirmed: true })).toEqual({ ...ref, confirmed: true });
-    expect(parseDailyCard({ ...ref, confirmed: "yes" })).toEqual(ref);
+    const library = libraryFingerprint("fc_library_a_0000000000");
+    expect(parseDailyCard({ ...ref, confirmedBy: library })).toEqual({
+      ...ref,
+      confirmedBy: library,
+    });
+    expect(parseDailyCard({ ...ref, confirmedBy: true })).toEqual(ref);
+    expect(parseDailyCard({ ...ref, confirmedBy: "" })).toEqual(ref);
     // A pin saved before the canonical pick existed loads as unconfirmed.
-    expect(parseDailyCard(ref)?.confirmed).toBeUndefined();
+    expect(parseDailyCard(ref)?.confirmedBy).toBeUndefined();
+  });
+
+  it("loads the old library-less confirmation as unconfirmed", () => {
+    // Saved by the version before confirmations named their library: there is
+    // no telling which library said so, so it is asked about again.
+    const ref = { dateKey: "2026-07-27", deckId: "deck-1", cardId: "c1" };
+    expect(parseDailyCard({ ...ref, confirmed: true })).toEqual(ref);
   });
 
   it("rejects malformed or missing values", () => {
@@ -238,25 +255,39 @@ describe("resolveDailyCard", () => {
 // known by then. Mark the day's card known and the two disagreed — and every
 // device that picked before its cloud merge landed could disagree too.
 
-/** The server's selection storage, as a Map with the same compare-and-swap. */
+/**
+ * The server's storage: the library's revisions and the stored picks, with the
+ * same compare-and-swap — a claim only lands while what is stored matches and
+ * the revision it was decided on is still the newest.
+ */
 const memoryStore = () => {
   const rows = new Map<string, StoredDailyCard>();
+  let latest: { snapshot: unknown; revision: number } | null = null;
   let writes = 0;
   const store: DailyCardStore = {
     get: async (dateKey) => rows.get(dateKey) ?? null,
-    claim: async (dateKey, expected, next) => {
+    claim: async (dateKey, expected, next, revision) => {
       const current = rows.get(dateKey) ?? null;
       const matches = expected
         ? current?.deckId === expected.deckId && current?.cardId === expected.cardId
         : current === null;
-      if (matches) {
+      if (matches && revision === latest?.revision) {
         rows.set(dateKey, next);
         writes += 1;
       }
       return rows.get(dateKey) ?? null;
     },
+    load: async () => latest,
   };
-  return { store, rows, writes: () => writes };
+  /** Saves `snapshot` as the library's newest revision and returns it as read. */
+  const save = (snapshot: unknown) => {
+    latest = { snapshot, revision: (latest?.revision ?? 0) + 1 };
+    return latest;
+  };
+  /** Saves `snapshot`, then asks for the day's card — one device's request. */
+  const resolve = (snapshot: unknown, dateKey = "2026-10-19") =>
+    resolveCanonicalDailyCard(save(snapshot), dateKey, store);
+  return { store, rows, save, resolve, writes: () => writes };
 };
 
 const snapshotOf = (
@@ -284,46 +315,45 @@ describe("resolveCanonicalDailyCard", () => {
   });
 
   it("keeps the first pick after the day's card is marked known", async () => {
-    const { store } = memoryStore();
-    const first = await resolveCanonicalDailyCard(snapshotOf(sections), day, store);
+    const { resolve } = memoryStore();
+    const first = await resolve(snapshotOf(sections));
     expect(first?.card.id).toBe(pickDailyCard(sections, {}, day)?.cardId);
 
     const known = snapshotOf(sections, markKnown(first!.card.id));
-    const again = await resolveCanonicalDailyCard(known, day, store);
+    const again = await resolve(known);
     expect(again?.card.id).toBe(first?.card.id);
     expect(again?.deck.id).toBe(first?.deck.id);
   });
 
   it("keeps the first pick through unrelated progress", async () => {
-    const { store } = memoryStore();
-    const first = await resolveCanonicalDailyCard(snapshotOf(sections), day, store);
+    const { resolve } = memoryStore();
+    const first = await resolve(snapshotOf(sections));
     const others = ["c1", "c2", "c3", "c4"].filter((id) => id !== first?.card.id);
     for (const id of others) {
-      const later = await resolveCanonicalDailyCard(
-        snapshotOf(sections, markKnown(id)),
-        day,
-        store,
-      );
+      const later = await resolve(snapshotOf(sections, markKnown(id)));
       expect(later?.card.id).toBe(first?.card.id);
     }
   });
 
   it("settles two simultaneous first requests on one card", async () => {
-    const { store, writes } = memoryStore();
+    const { store, save, writes } = memoryStore();
     // The second device has already marked the first device's card known, so
-    // left to itself it would pick a different one.
+    // left to itself it would pick a different one. The first read the library
+    // just before that was saved.
     const fresh = pickDailyCard(sections, {}, day)!;
+    const older = save(snapshotOf(sections));
+    const newer = save(snapshotOf(sections, markKnown(fresh.cardId)));
     const [a, b] = await Promise.all([
-      resolveCanonicalDailyCard(snapshotOf(sections), day, store),
-      resolveCanonicalDailyCard(snapshotOf(sections, markKnown(fresh.cardId)), day, store),
+      resolveCanonicalDailyCard(older, day, store),
+      resolveCanonicalDailyCard(newer, day, store),
     ]);
     expect(a?.card.id).toBe(b?.card.id);
     expect(writes()).toBe(1);
   });
 
   it("replaces a pick whose card was deleted, with a card that exists", async () => {
-    const { store, rows } = memoryStore();
-    const first = await resolveCanonicalDailyCard(snapshotOf(sections), day, store);
+    const { resolve, rows } = memoryStore();
+    const first = await resolve(snapshotOf(sections));
     const without = sections.map((section) => ({
       ...section,
       decks: section.decks.map((deck) => ({
@@ -332,56 +362,156 @@ describe("resolveCanonicalDailyCard", () => {
       })),
     }));
 
-    const replaced = await resolveCanonicalDailyCard(snapshotOf(without), day, store);
+    const replaced = await resolve(snapshotOf(without));
     expect(replaced).not.toBeNull();
     expect(replaced?.card.id).not.toBe(first?.card.id);
     expect(dailyCardExists(without, { dateKey: day, ...rows.get(day)! })).toBe(true);
 
     // And the replacement is now the day's card in turn.
-    const again = await resolveCanonicalDailyCard(snapshotOf(without), day, store);
+    const again = await resolve(snapshotOf(without));
     expect(again?.card.id).toBe(replaced?.card.id);
   });
 
   it("shows a renamed deck under its new name", async () => {
-    const { store } = memoryStore();
-    const first = await resolveCanonicalDailyCard(snapshotOf(sections), day, store);
+    const { resolve } = memoryStore();
+    const first = await resolve(snapshotOf(sections));
     const renamed = sections.map((section) => ({
       ...section,
       decks: section.decks.map((deck) =>
         deck.id === first?.deck.id ? { ...deck, title: "Renamed" } : deck,
       ),
     }));
-    const again = await resolveCanonicalDailyCard(snapshotOf(renamed), day, store);
+    const again = await resolve(snapshotOf(renamed));
     expect(again?.card.id).toBe(first?.card.id);
     expect(again?.deck.title).toBe("Renamed");
   });
 
   it("gives each day its own pick", async () => {
-    const { store, rows } = memoryStore();
-    await resolveCanonicalDailyCard(snapshotOf(sections), day, store);
+    const { resolve, rows } = memoryStore();
+    await resolve(snapshotOf(sections));
     const known = markKnown(rows.get(day)!.cardId);
-    const tomorrow = await resolveCanonicalDailyCard(
-      snapshotOf(sections, known),
-      "2026-10-20",
-      store,
-    );
+    const tomorrow = await resolve(snapshotOf(sections, known), "2026-10-20");
     expect(tomorrow?.card.id).toBe(pickDailyCard(sections, progress(known), "2026-10-20")?.cardId);
     expect(rows.size).toBe(2);
   });
 
   it("stores nothing for an empty library", async () => {
-    const { store, writes } = memoryStore();
-    expect(await resolveCanonicalDailyCard(snapshotOf([]), day, store)).toBeNull();
-    expect(await resolveCanonicalDailyCard({}, day, store)).toBeNull();
+    const { resolve, writes } = memoryStore();
+    expect(await resolve(snapshotOf([]))).toBeNull();
+    expect(await resolve({})).toBeNull();
     expect(writes()).toBe(0);
   });
 
   it("never touches the snapshot it reads", async () => {
-    const { store } = memoryStore();
+    const { resolve } = memoryStore();
     const snapshot = snapshotOf(sections, { "deck-1": ["c1"] });
     const before = JSON.stringify(snapshot);
-    await resolveCanonicalDailyCard(snapshot, day, store);
+    await resolve(snapshot);
     expect(JSON.stringify(snapshot)).toBe(before);
+  });
+});
+
+// ── Races against library saves ─────────────────────────────────────────────
+//
+// A request reads the library, then the pick. A save can land in between, so
+// what it read may already be out of date by the time it decides anything.
+// dailyCardPostgres.test.ts drives the same races through real row locks.
+
+const withoutCard = (cardId: string) =>
+  sections.map((section) => ({
+    ...section,
+    decks: section.decks.map((deck) => ({
+      ...deck,
+      cards: deck.cards.filter((c) => c.id !== cardId),
+    })),
+  }));
+
+describe("resolveCanonicalDailyCard under concurrent saves", () => {
+  const day = "2026-10-19";
+
+  it("does not let a stale snapshot replace a pick the newest revision still has", async () => {
+    const { store, save, resolve, rows, writes } = memoryStore();
+    const picked = (await resolve(snapshotOf(sections)))!.card.id;
+
+    // Read while the card was deleted; the card is restored before it decides.
+    const stale = save(snapshotOf(withoutCard(picked)));
+    save(snapshotOf(sections));
+
+    const answer = await resolveCanonicalDailyCard(stale, day, store);
+    expect(answer?.card.id).toBe(picked);
+    expect(rows.get(day)?.cardId).toBe(picked);
+    expect(writes()).toBe(1);
+  });
+
+  it("converges every request on one card while a deletion and its restore race them", async () => {
+    const { store, save, resolve, rows } = memoryStore();
+    const picked = (await resolve(snapshotOf(sections)))!.card.id;
+
+    // Each device read a different revision: the card present, deleted, back.
+    const reads = [
+      save(snapshotOf(sections)),
+      save(snapshotOf(withoutCard(picked))),
+      save(snapshotOf(sections)),
+      save(snapshotOf(withoutCard(picked))),
+    ];
+    const answers = await Promise.all(
+      reads.map((library) => resolveCanonicalDailyCard(library, day, store)),
+    );
+
+    // The newest revision has the card deleted, so it is replaced — once —
+    // and every request that had to decide says the same thing.
+    const stored = rows.get(day)!;
+    expect(stored.cardId).not.toBe(picked);
+    expect(dailyCardExists(withoutCard(picked), { dateKey: day, ...stored })).toBe(true);
+    expect(answers[1]?.card.id).toBe(stored.cardId);
+    expect(answers[3]?.card.id).toBe(stored.cardId);
+    expect((await resolve(snapshotOf(sections)))?.card.id).toBe(stored.cardId);
+  });
+
+  it("does not replace a card again when it is deleted and restored repeatedly", async () => {
+    const { resolve, rows, writes } = memoryStore();
+    const picked = (await resolve(snapshotOf(sections)))!.card.id;
+    const replacement = (await resolve(snapshotOf(withoutCard(picked))))!.card.id;
+
+    for (let round = 0; round < 4; round += 1) {
+      const answer = await resolve(snapshotOf(round % 2 === 0 ? sections : withoutCard(picked)));
+      expect(answer?.card.id).toBe(replacement);
+    }
+    expect(rows.get(day)?.cardId).toBe(replacement);
+    expect(writes()).toBe(2);
+  });
+
+  it("gives up with an error, never a card that is not the stored one", async () => {
+    // A library saved again between every read, with a stored pick that none
+    // of its revisions has, and claims that never land.
+    let revision = 0;
+    let rounds = 0;
+    const store: DailyCardStore = {
+      get: async () => ({ deckId: "deck-gone", cardId: "gone" }),
+      claim: async () => {
+        rounds += 1;
+        return { deckId: "deck-gone", cardId: "gone" };
+      },
+      load: async (): Promise<DailyCardLibrary> => {
+        revision += 1;
+        return { snapshot: snapshotOf(sections), revision };
+      },
+    };
+
+    await expect(
+      resolveCanonicalDailyCard({ snapshot: snapshotOf(sections), revision }, day, store),
+    ).rejects.toBeInstanceOf(DailyCardConflictError);
+    expect(rounds).toBe(DAILY_CARD_ATTEMPTS);
+  });
+
+  it("answers nothing once the library itself is gone mid-request", async () => {
+    const { store, save, resolve } = memoryStore();
+    const picked = (await resolve(snapshotOf(sections)))!.card.id;
+    const stale = save(snapshotOf(withoutCard(picked)));
+    save(snapshotOf(sections));
+    const gone = { ...store, load: async () => null };
+    // The stale read cannot claim, and there is no library left to read again.
+    expect(await resolveCanonicalDailyCard(stale, day, gone)).toBeNull();
   });
 });
 
@@ -404,14 +534,20 @@ describe("isCanonicalDateKey", () => {
 });
 
 describe("reconcileDailyCard", () => {
+  const libraryA = libraryFingerprint("fc_library_a_0000000000");
   const legacy = { dateKey: "2026-10-19", deckId: "deck-1", cardId: "c1" };
-  const canonical = { dateKey: "2026-10-19", deckId: "deck-3", cardId: "c4", confirmed: true };
+  const canonical = {
+    dateKey: "2026-10-19",
+    deckId: "deck-3",
+    cardId: "c4",
+    confirmedBy: libraryA,
+  };
 
   it("lets the cloud's pick replace a pin saved before it existed", () => {
     expect(reconcileDailyCard(legacy, canonical, sections)).toEqual(canonical);
-    expect(isConfirmedFor(reconcileDailyCard(legacy, canonical, sections), "2026-10-19")).toBe(
-      true,
-    );
+    expect(
+      isConfirmedFor(reconcileDailyCard(legacy, canonical, sections), "2026-10-19", libraryA),
+    ).toBe(true);
   });
 
   it("keeps the local pick when the cloud names a card this device lacks", () => {
@@ -425,6 +561,7 @@ describe("reconcileDailyCard", () => {
 });
 
 describe("parseCanonicalDailyCard", () => {
+  const library = libraryFingerprint("fc_library_a_0000000000");
   const payload = {
     exists: true,
     dateKey: "2026-10-19",
@@ -433,21 +570,110 @@ describe("parseCanonicalDailyCard", () => {
     section: { id: "topic-b", title: "Topic B" },
   };
 
-  it("reads the endpoint's answer as a confirmed reference", () => {
-    expect(parseCanonicalDailyCard(payload, "2026-10-19")).toEqual({
+  it("reads the endpoint's answer as the asking library's confirmed reference", () => {
+    expect(parseCanonicalDailyCard(payload, "2026-10-19", library)).toEqual({
       dateKey: "2026-10-19",
       deckId: "deck-3",
       cardId: "c4",
-      confirmed: true,
+      confirmedBy: library,
     });
   });
 
   it("ignores an answer for another day, an empty library or no library", () => {
-    expect(parseCanonicalDailyCard(payload, "2026-10-20")).toBeNull();
-    expect(parseCanonicalDailyCard({ ...payload, card: null }, "2026-10-19")).toBeNull();
+    expect(parseCanonicalDailyCard(payload, "2026-10-20", library)).toBeNull();
+    expect(parseCanonicalDailyCard({ ...payload, card: null }, "2026-10-19", library)).toBeNull();
     expect(
-      parseCanonicalDailyCard({ exists: false, dateKey: "2026-10-19", card: null }, "2026-10-19"),
+      parseCanonicalDailyCard(
+        { exists: false, dateKey: "2026-10-19", card: null },
+        "2026-10-19",
+        library,
+      ),
     ).toBeNull();
-    expect(parseCanonicalDailyCard(null, "2026-10-19")).toBeNull();
+    expect(parseCanonicalDailyCard(null, "2026-10-19", library)).toBeNull();
+  });
+});
+
+// ── Confirmation belongs to one library ─────────────────────────────────────
+//
+// The bug: a confirmed pick only said "confirmed" and which day. Switch the
+// device from library A to library B and A's pick still counted as confirmed —
+// shown straight away, kept if B's request failed, saved, and shown again
+// after a refresh — whenever B had a card with the same ids, which the
+// built-in decks guarantee.
+
+describe("library-specific confirmation", () => {
+  const day = "2026-10-19";
+  const keyA = "fc_library_a_0000000000";
+  const keyB = "fc_library_b_0000000000";
+  const libraryA = libraryFingerprint(keyA);
+  const libraryB = libraryFingerprint(keyB);
+  // Both libraries hold exactly these ids; each server picked differently.
+  const pickA = { dateKey: day, deckId: "deck-1", cardId: "c1", confirmedBy: libraryA };
+  const pickB = { dateKey: day, deckId: "deck-3", cardId: "c4", confirmedBy: libraryB };
+
+  it("tells libraries apart without holding their keys", () => {
+    expect(libraryA).not.toBe(libraryB);
+    expect(libraryFingerprint(keyA)).toBe(libraryA);
+    expect(libraryA).not.toContain(keyA);
+    expect(libraryA).not.toContain("library_a");
+  });
+
+  it("counts a confirmation only for the library that gave it", () => {
+    expect(isConfirmedFor(pickA, day, libraryA)).toBe(true);
+    expect(isConfirmedFor(pickA, day, libraryB)).toBe(false);
+    expect(isConfirmedFor(pickA, "2026-10-20", libraryA)).toBe(false);
+    expect(isConfirmedFor(pickA, day, null)).toBe(false);
+  });
+
+  it("does not let identical card ids pass one library's pick off as another's", () => {
+    // Library B has c1 too, so the old check — "it exists and is confirmed" —
+    // would have taken A's pick as B's.
+    expect(dailyCardExists(sections, pickA)).toBe(true);
+    expect(isConfirmedFor(pickA, day, libraryB)).toBe(false);
+    expect(isConfirmedByAnotherLibrary(pickA, libraryB)).toBe(true);
+  });
+
+  it("sets another library's pick aside, but keeps an unconfirmed or local one", () => {
+    expect(isConfirmedByAnotherLibrary(pickA, libraryA)).toBe(false);
+    expect(
+      isConfirmedByAnotherLibrary({ dateKey: day, deckId: "deck-1", cardId: "c1" }, libraryB),
+    ).toBe(false);
+    // No cloud library: a pick confirmed earlier is just this device's pick.
+    expect(isConfirmedByAnotherLibrary(pickA, null)).toBe(false);
+  });
+
+  it("switches A → B → A and only ever confirms the library in use", () => {
+    let held = reconcileDailyCard(null, pickA, sections);
+    expect(isConfirmedFor(held, day, libraryA)).toBe(true);
+
+    // Switch to B: A's pick is set aside before B answers.
+    expect(isConfirmedByAnotherLibrary(held, libraryB)).toBe(true);
+    held = pickDailyCard(sections, {}, day);
+    expect(isConfirmedFor(held, day, libraryB)).toBe(false);
+
+    // B answers.
+    held = reconcileDailyCard(held, pickB, sections);
+    expect(held).toEqual(pickB);
+    expect(isConfirmedFor(held, day, libraryB)).toBe(true);
+
+    // Back to A: B's pick is set aside in turn, and A's answer restores A's.
+    expect(isConfirmedByAnotherLibrary(held, libraryA)).toBe(true);
+    held = reconcileDailyCard(pickDailyCard(sections, {}, day), pickA, sections);
+    expect(held).toEqual(pickA);
+    expect(isConfirmedFor(held, day, libraryA)).toBe(true);
+  });
+
+  it("leaves B unverified, not A's, when B's request fails", () => {
+    const held = pickDailyCard(sections, {}, day);
+    expect(isConfirmedFor(held, day, libraryB)).toBe(false);
+    expect(held).not.toHaveProperty("confirmedBy");
+  });
+
+  it("survives a refresh as the library's own confirmation and nobody else's", () => {
+    const saved = JSON.parse(JSON.stringify(pickA));
+    const reloaded = parseDailyCard(saved);
+    expect(isConfirmedFor(reloaded, day, libraryA)).toBe(true);
+    expect(isConfirmedFor(reloaded, day, libraryB)).toBe(false);
+    expect(JSON.stringify(saved)).not.toContain(keyA);
   });
 });

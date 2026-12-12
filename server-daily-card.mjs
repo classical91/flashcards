@@ -160,43 +160,89 @@ export const oldestCanonicalDateKey = (now = new Date()) => {
 };
 
 /**
+ * How many times resolveCanonicalDailyCard goes round before giving up. Each
+ * extra round only happens because another write landed in between — a rival
+ * pick or a library save — so running out means the library is being written
+ * faster than it can be read, not that something is wrong with it.
+ */
+export const DAILY_CARD_ATTEMPTS = 5;
+
+/**
+ * Thrown when resolveCanonicalDailyCard could not settle on the stored card.
+ * The route answers 503 with Retry-After rather than a card that might not be
+ * the one every other device is shown.
+ */
+export class DailyCardConflictError extends Error {
+  constructor() {
+    super("The card of the day is being updated. Try again in a moment.");
+    this.name = "DailyCardConflictError";
+    this.code = "daily_card_conflict";
+  }
+}
+
+/**
  * The canonical Card of the Day: the first pick made for this library and date,
  * kept for the rest of that day.
  *
- * `store` is the server's selection storage — `get(dateKey)` and
- * `claim(dateKey, expected, next)`, where claim is a compare-and-swap that
- * writes `next` only while the stored value still equals `expected` (null for
- * "nothing stored yet") and always returns whatever is stored afterwards. That
- * is what lets two devices asking at the same moment end up on one card: the
- * loser of the race reads back the winner's pick instead of its own.
+ * `library` is the library as read — `{ snapshot, revision }` — and `store` is
+ * the server's selection storage:
  *
- * A stored pick is replaced only when its card no longer exists, and the
- * replacement comes from the same pickDailyCard rule. Reading never touches the
- * library or its progress; the only thing written is the reference itself.
+ * - `get(dateKey)` returns the stored pick, or null.
+ * - `claim(dateKey, expected, next, revision)` is a compare-and-swap. It writes
+ *   `next` only while the stored value still equals `expected` (null for
+ *   "nothing stored yet") AND `revision` is still the library's newest
+ *   revision, and always returns whatever is stored afterwards.
+ * - `load()` re-reads the library, for another round after a claim lost.
+ *
+ * The compare-and-swap is what lets two devices asking at the same moment end
+ * up on one card: the loser of the race reads back the winner's pick instead of
+ * its own. The revision check is what stops a request that read the library
+ * just before a save from acting on what it read: without it, a request that
+ * saw a card deleted could replace the pick after the card had been restored
+ * and served to another device, and the two would disagree for the rest of the
+ * day. A claim refused for either reason goes round again against the library
+ * and the pick as they are now.
+ *
+ * A stored pick is replaced only when its card does not exist in the newest
+ * revision, and the replacement comes from the same pickDailyCard rule. Reading
+ * never touches the library or its progress; the only thing written is the
+ * reference itself.
+ *
+ * If it still cannot settle after DAILY_CARD_ATTEMPTS rounds it throws
+ * DailyCardConflictError instead of answering with a card that may not be the
+ * stored one.
  */
-export const resolveCanonicalDailyCard = async (snapshot, dateKey, store) => {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+export const resolveCanonicalDailyCard = async (library, dateKey, store) => {
+  let current = library;
+
+  for (let attempt = 0; attempt < DAILY_CARD_ATTEMPTS; attempt += 1) {
+    const snapshot = current?.snapshot;
+    const revision = typeof current?.revision === "number" ? current.revision : null;
+
     const stored = await store.get(dateKey);
-    const current = describeDailyCard(snapshot, stored, dateKey);
-    if (current) return current;
+    const described = describeDailyCard(snapshot, stored, dateKey);
+    if (described) return described;
 
     const next = pickFromSnapshot(snapshot, dateKey);
     // An empty library has nothing to pin. A stale reference stays where it is
     // and is replaced the first time there is a card to replace it with.
     if (!next) return null;
 
-    const winner = await store.claim(dateKey, stored ?? null, {
-      deckId: next.deckId,
-      cardId: next.cardId,
-    });
-    const described = describeDailyCard(snapshot, winner, dateKey);
-    if (described) return described;
-    // The winner was written against a different version of the library and
-    // names a card this one does not have. Go round again against what is
-    // stored now.
+    const winner = await store.claim(
+      dateKey,
+      stored ?? null,
+      { deckId: next.deckId, cardId: next.cardId },
+      revision,
+    );
+    const won = describeDailyCard(snapshot, winner, dateKey);
+    if (won) return won;
+
+    // Either the library moved on since it was read, or the winner was written
+    // against a newer revision and names a card this one does not have. Go
+    // round again against both as they are now.
+    current = await store.load();
+    if (!current) return null;
   }
 
-  // Never reached in practice. Answering with today's fresh pick beats
-  // answering with nothing, and it is still a card that exists.
-  return resolveDailyCard(snapshot, dateKey);
+  throw new DailyCardConflictError();
 };

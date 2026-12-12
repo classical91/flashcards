@@ -896,6 +896,11 @@ button {
   flex-shrink: 0;
 }
 
+.daily-card-status {
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .daily-card-face {
   display: grid;
   gap: 6px;

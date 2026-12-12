@@ -410,13 +410,15 @@ export default function App() {
     // todayKey rolls the counts over at midnight on a tab left open overnight.
   }, [librarySections, deckProgress, todayKey]);
 
-  const { dailyCard, dailyCardRef } = useDailyCard({
+  const { dailyCard, dailyCardRef, dailyCardStatus } = useDailyCard({
     librarySections,
     deckProgress,
     todayKey,
+    librarySyncKey: cloudSync.librarySyncKey,
     connectedSyncKey: cloudSync.connectedSyncKey,
     syncGeneration: cloudSync.syncGeneration,
     isConnecting: cloudSync.syncState === "loading",
+    isCloudUnreachable: cloudSync.syncState === "error",
   });
 
   // Only runs during a review session, and only often enough that a ten-minute
@@ -1626,6 +1628,7 @@ export default function App() {
           cardListLayout={cardListLayout}
           setCardListLayout={setCardListLayout}
           dailyCard={dailyCard}
+          dailyCardStatus={dailyCardStatus}
           reviewSummary={reviewSummary}
           onStartReview={openDeckForReview}
           sectionComposer={sectionComposer}
