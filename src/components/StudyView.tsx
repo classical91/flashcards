@@ -120,6 +120,8 @@ type StudyViewProps = {
   isCurrentStarred: boolean;
   onToggleStar: (cardId: string) => void;
   onStudyStarred: () => void;
+  /** Opens the multiple-choice quiz for this deck. */
+  onStartQuiz: () => void;
   dueCount: number;
   newCount: number;
   /** How long until the next not-yet-ready card returns, e.g. "in 9 min". */
@@ -215,6 +217,7 @@ export function StudyView({
   isCurrentStarred,
   onToggleStar,
   onStudyStarred,
+  onStartQuiz,
   dueCount,
   newCount,
   nextReviewLabel,
@@ -422,6 +425,14 @@ export function StudyView({
           >
             Review
             {reviewCount > 0 && <span className="study-mode-count">{reviewCount}</span>}
+          </button>
+          <button
+            className="study-mode-btn"
+            onClick={onStartQuiz}
+            disabled={selectedDeck.cards.length < 2}
+            title="Multiple-choice quiz on this deck"
+          >
+            Quiz
           </button>
         </div>
       </header>

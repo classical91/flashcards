@@ -46,6 +46,13 @@ This repository is a Vite React app with a small Node API server for cloud libra
     says when the next card is coming back
   - the home page lists how many cards the day holds and which decks they are
     in, counting cards scheduled for later today as well as ones ready now
+- Take a multiple-choice **Quiz** on any deck from the study view. Wrong
+  answers are drawn from the deck's other cards. The quiz settings are saved
+  on the device: which cards (all or starred), how many questions (5, 10, 20
+  or all), how many choices per question (2–6), whether to show the word, the
+  definition, or a mix, and whether to move on automatically after a correct
+  answer. Press `1`–`6` to answer and `Enter` for the next question; the
+  results list every miss and offer **Retry missed**.
 - Shuffle is session-only: it changes the order you study in, not the deck
   itself, and **Unshuffle** puts it back.
 - Search decks _and_ cards from the home page. Card hits open the deck at the
