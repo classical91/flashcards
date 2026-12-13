@@ -129,6 +129,7 @@ import { HomeView } from "./components/HomeView";
 import { PinnedView } from "./components/PinnedView";
 import { SectionView } from "./components/SectionView";
 import { StudyView } from "./components/StudyView";
+import { QuizOverlay } from "./components/QuizOverlay";
 import { AUTOPLAY_SECONDS_OPTIONS } from "./lib/autoplay";
 import { loadSavedView, saveView } from "./lib/savedView";
 import { copyText } from "./lib/clipboard";
@@ -152,6 +153,7 @@ export default function App() {
   const [cardImportMessage, setCardImportMessage] = useState("");
   const [showCardEditor, setShowCardEditor] = useState(false);
   const [showCardList, setShowCardList] = useState(false);
+  const [showQuiz, setShowQuiz] = useState(false);
   const [cardEdits, setCardEdits] = useState<Record<string, { term: string; definition: string }>>(
     {},
   );
@@ -1446,6 +1448,7 @@ export default function App() {
     setShowCardEditor(false);
     setCardEdits({});
     setShowCardList(false);
+    setShowQuiz(false);
   }, [selectedDeckId]);
 
   useEffect(() => {
@@ -1460,7 +1463,7 @@ export default function App() {
 
   // Off while the card list is open, so Enter and Space work its buttons
   // rather than flipping the card behind it.
-  useStudyKeyboard(view.kind === "study" && !showCardList, {
+  useStudyKeyboard(view.kind === "study" && !showCardList && !showQuiz, {
     onFlip: handleFlip,
     onNext: () => moveToCard(1),
     onPrev: () => moveToCard(-1),
@@ -1749,6 +1752,10 @@ export default function App() {
         isCurrentStarred={!!currentCard && starredCardIds.has(currentCard.id)}
         onToggleStar={handleToggleStar}
         onStudyStarred={handleStudyStarred}
+        onStartQuiz={() => {
+          setIsAutoPlaying(false);
+          setShowQuiz(true);
+        }}
         dueCount={deckReviewCounts.due}
         newCount={deckReviewCounts.newCards}
         nextReviewLabel={nextReviewLabel}
@@ -1774,6 +1781,15 @@ export default function App() {
       />
       <AiOverlay aiModal={aiModal} onClose={() => setAiModal(null)} onOpenAI={openAI} />
       {globalOverlays}
+      <QuizOverlay
+        // Remounted per open and per deck so each quiz starts at its settings.
+        key={`quiz-${showQuiz}-${selectedDeck.id}`}
+        show={showQuiz}
+        deck={selectedDeck}
+        starredCardIds={starredCardIds}
+        initialStarredOnly={isStudyingStarred}
+        onClose={() => setShowQuiz(false)}
+      />
       <CardListOverlay
         // Remounted on open so it starts on the list being studied.
         key={`${showCardList}-${isStudyingStarred}`}
