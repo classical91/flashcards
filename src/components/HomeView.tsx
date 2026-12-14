@@ -11,6 +11,7 @@ import {
 } from "../lib/deckUtils";
 import { MAX_SEARCH_RESULTS, searchLibrary } from "../lib/search";
 import { formatRelativeTime } from "../lib/format";
+import { countReviewQueue } from "../lib/srs";
 import { loadSectionSortMode, safeSetItem } from "../lib/storage";
 import { CardListLayout } from "../lib/constants";
 import {
@@ -176,6 +177,19 @@ export function HomeView({
   };
 
   const trimmedQuery = searchQuery.trim();
+
+  // The deck of the day leads today's reviews; it is not listed again below it.
+  const dailyDeck = dailyCard?.deck ?? null;
+  const dailyDeckCounts = dailyDeck
+    ? (() => {
+        const { due, later, newCards } = countReviewQueue(
+          dailyDeck.cards.map((card) => card.id),
+          deckProgress[dailyDeck.id]?.reviews,
+        );
+        return { dueToday: due + later, newCards, readyNow: due + newCards };
+      })()
+    : null;
+  const otherReviewDecks = reviewSummary.decks.filter((entry) => entry.deck.id !== dailyDeck?.id);
   const { results: searchResults, total: searchTotal } = searchLibrary(
     librarySections,
     trimmedQuery,
@@ -192,7 +206,9 @@ export function HomeView({
             aria-haspopup="menu"
             aria-expanded={showActionsMenu}
           >
-            <span className="home-actions-trigger-icon" aria-hidden="true">☰</span>
+            <span className="home-actions-trigger-icon" aria-hidden="true">
+              ☰
+            </span>
             Menu
           </button>
           {showActionsMenu && (
@@ -504,72 +520,91 @@ export function HomeView({
         </div>
       )}
 
-      {reviewSummary.totalDue > 0 && !trimmedQuery && (
+      {(reviewSummary.totalDue > 0 || dailyDeck) && !trimmedQuery && (
         <section className="home-reviews" aria-label="Today's reviews">
           <div className="review-summary">
             <div className="review-summary-head">
               <span className="review-summary-count">
-                {reviewSummary.totalDue} card{reviewSummary.totalDue === 1 ? "" : "s"} due today
+                {reviewSummary.totalDue > 0
+                  ? `${reviewSummary.totalDue} card${reviewSummary.totalDue === 1 ? "" : "s"} due today`
+                  : "Today's reviews"}
               </span>
               <span className="review-summary-label">Spaced repetition</span>
             </div>
-            <div className="review-summary-decks">
-              {reviewSummary.decks.slice(0, MAX_REVIEW_DECKS).map(({ deck, section, dueToday }) => (
+            {dailyCard && dailyDeck && dailyDeckCounts && (
+              <div className="review-daily">
+                <div className="review-daily-head">
+                  <span className="review-daily-label">Deck of the day</span>
+                  {dailyCard.section && (
+                    <span className="review-daily-source">{dailyCard.section.title}</span>
+                  )}
+                </div>
+                {dailyCardStatus === "unverified" && (
+                  <span
+                    className="review-daily-status"
+                    title="Picked on this device. Your other devices may show a different deck until this one syncs."
+                  >
+                    Not synced yet — this device's pick
+                  </span>
+                )}
                 <button
-                  key={deck.id}
-                  className="review-summary-deck"
-                  onClick={() => onStartReview(deck.id)}
+                  className="review-daily-face"
+                  onClick={() =>
+                    dailyDeckCounts.readyNow > 0
+                      ? onStartReview(dailyDeck.id)
+                      : openDeck(dailyDeck.id)
+                  }
+                  title={dailyDeckCounts.readyNow > 0 ? "Review this deck" : "Open this deck"}
                 >
-                  <span className="review-summary-deck-name">{deck.title}</span>
-                  <span className="review-summary-deck-meta">
-                    {section.title} · {dueToday} due
+                  <span className="review-daily-title">{dailyDeck.title}</span>
+                  <span className="review-daily-meta">
+                    {dailyDeck.subtitle ? `${dailyDeck.subtitle} · ` : ""}
+                    {dailyDeck.cards.length} card{dailyDeck.cards.length !== 1 ? "s" : ""}
+                    {dailyDeckCounts.dueToday > 0 && ` · ${dailyDeckCounts.dueToday} due`}
+                    {dailyDeckCounts.newCards > 0 && ` · ${dailyDeckCounts.newCards} new`}
                   </span>
                 </button>
-              ))}
-            </div>
-            {reviewSummary.decks.length > MAX_REVIEW_DECKS && (
+                <div className="review-daily-actions">
+                  <button
+                    className="neon-btn neon-pink"
+                    onClick={() => onStartReview(dailyDeck.id)}
+                    disabled={dailyDeckCounts.readyNow === 0}
+                    title={
+                      dailyDeckCounts.readyNow === 0
+                        ? "Every card in this deck is scheduled for later"
+                        : undefined
+                    }
+                  >
+                    Study this deck
+                  </button>
+                  <button className="mini-btn" onClick={() => openDeck(dailyDeck.id)}>
+                    Browse cards
+                  </button>
+                </div>
+              </div>
+            )}
+            {otherReviewDecks.length > 0 && (
+              <div className="review-summary-decks">
+                {otherReviewDecks.slice(0, MAX_REVIEW_DECKS).map(({ deck, section, dueToday }) => (
+                  <button
+                    key={deck.id}
+                    className="review-summary-deck"
+                    onClick={() => onStartReview(deck.id)}
+                  >
+                    <span className="review-summary-deck-name">{deck.title}</span>
+                    <span className="review-summary-deck-meta">
+                      {section.title} · {dueToday} due
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {otherReviewDecks.length > MAX_REVIEW_DECKS && (
               <p className="hint-text">
-                and {reviewSummary.decks.length - MAX_REVIEW_DECKS} more deck
-                {reviewSummary.decks.length - MAX_REVIEW_DECKS === 1 ? "" : "s"} with cards due.
+                and {otherReviewDecks.length - MAX_REVIEW_DECKS} more deck
+                {otherReviewDecks.length - MAX_REVIEW_DECKS === 1 ? "" : "s"} with cards due.
               </p>
             )}
-          </div>
-        </section>
-      )}
-
-      {dailyCard && !trimmedQuery && (
-        <section className="home-daily" aria-label="Deck of the day">
-          <div className="daily-card">
-            <div className="daily-card-head">
-              <span className="daily-card-label">Deck of the day</span>
-              {dailyCard.section && (
-                <span className="daily-card-source">{dailyCard.section.title}</span>
-              )}
-            </div>
-            {dailyCardStatus === "unverified" && (
-              <span
-                className="daily-card-status"
-                title="Picked on this device. Your other devices may show a different deck until this one syncs."
-              >
-                Not synced yet — this device's pick
-              </span>
-            )}
-            <button
-              className="daily-card-face"
-              onClick={() => openDeck(dailyCard.deck.id)}
-              title="Study this deck"
-            >
-              <span className="daily-card-term">{dailyCard.deck.title}</span>
-              <span className="daily-card-hint">
-                {dailyCard.deck.subtitle ? `${dailyCard.deck.subtitle} · ` : ""}
-                {dailyCard.deck.cards.length} card{dailyCard.deck.cards.length !== 1 ? "s" : ""}
-              </span>
-            </button>
-            <div className="daily-card-actions">
-              <button className="neon-btn neon-pink" onClick={() => openDeck(dailyCard.deck.id)}>
-                Study this deck
-              </button>
-            </div>
           </div>
         </section>
       )}
