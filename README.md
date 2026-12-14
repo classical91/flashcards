@@ -58,6 +58,10 @@ This repository is a Vite React app with a small Node API server for cloud libra
 - Search decks _and_ cards from the home page. Card hits open the deck at the
   matching card.
 - Create new decks inside any section.
+- Select several decks at once: on a topic page, press **Select**, tick the
+  decks (or use the select-all box), then **Move** them to another topic or
+  **Delete** them after a single confirmation. `Esc` or **Done** leaves select
+  mode.
 - Bulk import cards when creating a deck, or into an existing one with a
   choice of **Add to deck** (keep the current cards) or **Replace deck** (swap
   the whole card list for the import, after a confirm). Words that appear in

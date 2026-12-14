@@ -42,6 +42,12 @@ type SectionViewProps = {
   togglePinDeck: (deckId: string) => void;
   onCreateDeck: (sectionId: string) => void;
   onDeleteDeck: (deckId: string) => void;
+  /** Deletes several decks at once, after one confirmation. */
+  onDeleteDecks: (deckIds: string[]) => void;
+  /** Moves several decks to the end of another topic. */
+  onMoveDecks: (deckIds: string[], toSectionId: string) => void;
+  /** Every topic, for the move destination picker. */
+  librarySections: DeckSection[];
   onUpdateSection: () => void;
   onDeleteSection: (sectionId: string) => void;
 };
@@ -66,6 +72,9 @@ export function SectionView({
   togglePinDeck,
   onCreateDeck,
   onDeleteDeck,
+  onDeleteDecks,
+  onMoveDecks,
+  librarySections,
   onUpdateSection,
   onDeleteSection,
 }: SectionViewProps) {
@@ -74,6 +83,51 @@ export function SectionView({
   // On touch screens, pin and delete hide behind each deck until it is swiped left.
   const swipeActions = useMediaQuery("(hover: none)");
   const [swipedDeckId, setSwipedDeckId] = useState<string | null>(null);
+
+  // Select mode: tap decks to tick them, then move or delete them together.
+  const [isSelecting, setIsSelecting] = useState(false);
+  const [selection, setSelection] = useState<Set<string>>(() => new Set());
+  const [moveTargetId, setMoveTargetId] = useState("");
+  // Only decks still in this topic count, so a move or delete empties the
+  // selection without either needing to report back.
+  const selectedIds = useMemo(
+    () => section.decks.filter((deck) => selection.has(deck.id)).map((deck) => deck.id),
+    [section.decks, selection],
+  );
+  const otherTopics = librarySections.filter((s) => s.id !== section.id);
+
+  const exitSelectMode = () => {
+    setIsSelecting(false);
+    setSelection(new Set());
+    setMoveTargetId("");
+  };
+
+  // Each topic starts outside select mode.
+  useEffect(exitSelectMode, [section.id]);
+
+  // Escape leaves select mode.
+  useEffect(() => {
+    if (!isSelecting) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") exitSelectMode();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isSelecting]);
+
+  const toggleSelected = (deckId: string) =>
+    setSelection((current) => {
+      const next = new Set(current);
+      if (next.has(deckId)) next.delete(deckId);
+      else next.add(deckId);
+      return next;
+    });
+
+  const moveSelected = () => {
+    if (!selectedIds.length || !moveTargetId) return;
+    onMoveDecks(selectedIds, moveTargetId);
+    setMoveTargetId("");
+  };
 
   // Tapping anywhere outside the deck list (sort buttons, header, blank space)
   // closes an open row. Taps on other decks are handled by the deck itself.
@@ -293,25 +347,101 @@ export function SectionView({
           <div className="empty-state">No decks yet. Use New deck to add one.</div>
         ) : (
           <>
-            {section.decks.length > 1 && (
-              <div className="deck-sort-bar">
-                <span className="deck-sort-label">Sort</span>
-                <div className="deck-sort-toggle" role="group" aria-label="Sort decks">
-                  {SORT_OPTIONS.map((option) => (
-                    <button
-                      key={option.mode}
-                      className={`deck-sort-btn${sortMode === option.mode ? " active" : ""}`}
-                      aria-pressed={sortMode === option.mode}
-                      title={option.title}
-                      onClick={() => changeSortMode(option.mode)}
+            <div className="deck-sort-bar">
+              {section.decks.length > 1 && (
+                <>
+                  <span className="deck-sort-label">Sort</span>
+                  <div className="deck-sort-toggle" role="group" aria-label="Sort decks">
+                    {SORT_OPTIONS.map((option) => (
+                      <button
+                        key={option.mode}
+                        className={`deck-sort-btn${sortMode === option.mode ? " active" : ""}`}
+                        aria-pressed={sortMode === option.mode}
+                        title={option.title}
+                        onClick={() => changeSortMode(option.mode)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              <button
+                className={`mini-btn deck-select-toggle${isSelecting ? " primary" : ""}`}
+                aria-pressed={isSelecting}
+                title={
+                  isSelecting
+                    ? "Stop selecting decks"
+                    : "Select several decks to move or delete them together"
+                }
+                onClick={() => {
+                  if (isSelecting) exitSelectMode();
+                  else {
+                    setSwipedDeckId(null);
+                    setIsSelecting(true);
+                  }
+                }}
+              >
+                {isSelecting ? "Done" : "Select"}
+              </button>
+            </div>
+            {isSelecting && (
+              <div className="deck-select-bar" role="toolbar" aria-label="Selected decks">
+                <label className="card-move-all">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.length === section.decks.length}
+                    ref={(el) => {
+                      if (el) {
+                        el.indeterminate =
+                          selectedIds.length > 0 && selectedIds.length < section.decks.length;
+                      }
+                    }}
+                    onChange={(e) =>
+                      setSelection(
+                        e.target.checked ? new Set(section.decks.map((d) => d.id)) : new Set(),
+                      )
+                    }
+                    aria-label="Select all decks"
+                  />
+                  <span>
+                    {selectedIds.length ? `${selectedIds.length} selected` : "Tap decks to select"}
+                  </span>
+                </label>
+                {otherTopics.length > 0 && (
+                  <div className="deck-select-move">
+                    <select
+                      className="card-move-target"
+                      value={moveTargetId}
+                      onChange={(e) => setMoveTargetId(e.target.value)}
+                      aria-label="Topic to move the selected decks to"
                     >
-                      {option.label}
+                      <option value="">Move to topic…</option>
+                      {otherTopics.map((topic) => (
+                        <option key={topic.id} value={topic.id}>
+                          {topic.title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className="mini-btn primary"
+                      disabled={!selectedIds.length || !moveTargetId}
+                      onClick={moveSelected}
+                    >
+                      Move
                     </button>
-                  ))}
-                </div>
+                  </div>
+                )}
+                <button
+                  className="mini-btn danger"
+                  disabled={!selectedIds.length}
+                  onClick={() => onDeleteDecks(selectedIds)}
+                >
+                  Delete
+                </button>
               </div>
             )}
-            {swipeActions && (
+            {swipeActions && !isSelecting && (
               <p className="deck-swipe-hint">Swipe a deck left to pin or delete it.</p>
             )}
             <div className="decks-list">
@@ -322,6 +452,35 @@ export function SectionView({
                 const ratio = total ? learned / total : 0;
                 const lastViewedAt = deckLastViewed[deck.id];
                 const isPinned = pinnedDeckIds.includes(deck.id);
+                const isSelected = selection.has(deck.id);
+
+                if (isSelecting) {
+                  return (
+                    <label
+                      key={deck.id}
+                      className={`deck-card deck-card-selectable${isSelected ? " selected" : ""}`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="card-editor-select deck-card-checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelected(deck.id)}
+                        aria-label={`Select ${deck.title}`}
+                      />
+                      <div className="deck-card-info">
+                        <div className="deck-card-title">
+                          <span className="deck-card-title-text">{deck.title}</span>
+                        </div>
+                        <div className="deck-card-subtitle">{deck.subtitle}</div>
+                      </div>
+                      <div className="deck-card-stats">
+                        <span>{total} cards</span>
+                        <span>{learned} learned</span>
+                      </div>
+                    </label>
+                  );
+                }
+
                 const card = (
                   <button
                     className="deck-card"

@@ -1111,6 +1111,52 @@ button {
   color: var(--on-accent);
 }
 
+/* Sits at the end of the sort bar, or alone when a topic has one deck. */
+.deck-select-toggle {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.deck-select-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  position: sticky;
+  top: 52px;
+  z-index: 5;
+}
+
+.deck-select-move {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.deck-card-selectable {
+  justify-content: flex-start;
+  user-select: none;
+}
+
+.deck-card-selectable:hover {
+  transform: none;
+}
+
+.deck-card-selectable.selected {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+.deck-card-checkbox {
+  margin-top: 0;
+}
+
 .deck-card-row {
   display: flex;
   align-items: stretch;
