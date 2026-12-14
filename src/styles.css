@@ -808,6 +808,82 @@ button {
   white-space: nowrap;
 }
 
+/* Deck of the day: the featured first entry in today's reviews. */
+.review-daily {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.review-daily-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.review-daily-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-daily-source,
+.review-daily-status {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.review-daily-source {
+  flex-shrink: 0;
+}
+
+.review-daily-face {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.review-daily-face:hover .review-daily-title {
+  color: var(--accent);
+}
+
+.review-daily-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.review-daily-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.review-daily-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 /* ── Review grading ───────────────────────────────────────────────────────── */
 
 .grade-row {
@@ -852,90 +928,6 @@ button {
 
 .grade-easy .grade-btn-label {
   color: var(--success);
-}
-
-/* ── Deck of the day ──────────────────────────────────────────────────────── */
-
-.home-daily {
-  display: block;
-  padding: 0 20px 12px;
-}
-
-.daily-card {
-  display: grid;
-  gap: 10px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--accent-subtle);
-  box-shadow: var(--shadow-sm);
-}
-
-.daily-card-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.daily-card-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--accent);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.daily-card-source {
-  font-size: 11px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
-
-.daily-card-status {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.daily-card-face {
-  display: grid;
-  gap: 6px;
-  width: 100%;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 150ms ease;
-}
-
-.daily-card-face:hover {
-  border-color: var(--accent);
-}
-
-.daily-card-term {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  overflow-wrap: anywhere;
-}
-
-.daily-card-hint {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.daily-card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .home-main {
@@ -1590,8 +1582,7 @@ button {
   display: flex;
   flex-direction: column;
   background:
-    linear-gradient(180deg, rgba(var(--accent-rgb), 0.06), transparent 42%),
-    var(--surface);
+    linear-gradient(180deg, rgba(var(--accent-rgb), 0.06), transparent 42%), var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--study-radius);
   box-shadow:
