@@ -972,45 +972,64 @@ export default function App() {
     setToast("Deck updated.");
   };
 
-  const handleMoveDeck = (toSectionId: string) => {
-    if (!selectedDeck) return;
+  /** Moves each of the given decks to the end of another topic. */
+  const handleMoveDecks = (deckIds: string[], toSectionId: string) => {
     const target = librarySections.find((section) => section.id === toSectionId);
-    if (!target) return;
+    if (!target || !deckIds.length) return;
     const now = Date.now();
-    const deckId = selectedDeck.id;
-    const { sections, cardIdMap, moved } = moveDeckToSection(
-      librarySections,
-      deckId,
-      toSectionId,
-      now,
-    );
-    if (!moved) return;
+    let sections = librarySections;
+    const cardIdMaps = new Map<string, Map<string, string>>();
+    const movedTitles: string[] = [];
+    for (const deckId of deckIds) {
+      const title = findDeckById(sections, deckId)?.title;
+      const result = moveDeckToSection(sections, deckId, toSectionId, now);
+      if (!result.moved) continue;
+      sections = result.sections;
+      movedTitles.push(title ?? deckId);
+      if (result.cardIdMap.size) cardIdMaps.set(deckId, result.cardIdMap);
+    }
+    if (!movedTitles.length) return;
     startTransition(() => {
       setLibrarySections(sections);
-      if (cardIdMap.size) {
-        setDeckProgress((current) =>
-          current[deckId]
-            ? { ...current, [deckId]: remapProgressCardIds(current[deckId], cardIdMap) }
-            : current,
-        );
+      if (cardIdMaps.size) {
+        setDeckProgress((current) => {
+          const next = { ...current };
+          cardIdMaps.forEach((cardIdMap, deckId) => {
+            if (next[deckId]) next[deckId] = remapProgressCardIds(next[deckId], cardIdMap);
+          });
+          return next;
+        });
         // Cards renamed to fit the new topic: tombstone the old ids so a
         // device still holding the deck under its old topic doesn't add them
         // back alongside the renamed copies.
-        setTombstones((current) =>
-          [...cardIdMap.keys()].reduce(
-            (next, cardId) => recordCardDeletion(next, deckId, cardId, now),
-            current,
-          ),
-        );
-        setStudyOrder((current) =>
-          current?.deckId === deckId
-            ? { deckId, cardIds: current.cardIds.map((id) => cardIdMap.get(id) ?? id) }
-            : current,
-        );
-        setCardEdits({});
+        setTombstones((current) => {
+          let next = current;
+          cardIdMaps.forEach((cardIdMap, deckId) => {
+            for (const cardId of cardIdMap.keys()) {
+              next = recordCardDeletion(next, deckId, cardId, now);
+            }
+          });
+          return next;
+        });
+        setStudyOrder((current) => {
+          const cardIdMap = current && cardIdMaps.get(current.deckId);
+          return current && cardIdMap
+            ? { deckId: current.deckId, cardIds: current.cardIds.map((id) => cardIdMap.get(id) ?? id) }
+            : current;
+        });
+        if (selectedDeck && cardIdMaps.has(selectedDeck.id)) setCardEdits({});
       }
     });
-    setToast(`Moved ${selectedDeck.title} to ${target.title}.`);
+    setToast(
+      movedTitles.length === 1
+        ? `Moved ${movedTitles[0]} to ${target.title}.`
+        : `Moved ${movedTitles.length} decks to ${target.title}.`,
+    );
+  };
+
+  const handleMoveDeck = (toSectionId: string) => {
+    if (!selectedDeck) return;
+    handleMoveDecks([selectedDeck.id], toSectionId);
   };
 
   const showCopiedPopup = (message: string) => {
@@ -1167,41 +1186,58 @@ export default function App() {
     setToast(`Added "${deck.title}" to your library.`);
   };
 
-  const handleDeleteDeck = (deckId: string) => {
-    const deck = flattenDecks(librarySections).find((d) => d.id === deckId);
-    const sectionForDeck = findSectionForDeck(librarySections, deckId);
+  /** Asks once, then deletes every given deck with its cards and progress. */
+  const handleDeleteDecks = (deckIds: string[]) => {
+    const ids = new Set(deckIds);
+    const decks = flattenDecks(librarySections).filter((d) => ids.has(d.id));
+    if (!decks.length) return;
     const currentView = view;
-    askConfirm(
-      `Delete the deck "${deck?.title ?? deckId}" and all its cards? This cannot be undone.`,
-      () => {
-        setLibrarySections((currentSections) =>
-          currentSections.map((section) => ({
-            ...section,
-            decks: section.decks.filter((d) => d.id !== deckId),
-          })),
+    const sectionForOpenDeck =
+      currentView.kind === "study" && ids.has(currentView.deckId)
+        ? findSectionForDeck(librarySections, currentView.deckId)
+        : null;
+    const cardCount = decks.reduce((sum, d) => sum + d.cards.length, 0);
+    const message =
+      decks.length === 1
+        ? `Delete the deck "${decks[0].title}" and all its cards? This cannot be undone.`
+        : `Delete ${decks.length} decks and all ${cardCount} of their cards? This cannot be undone.`;
+    askConfirm(message, () => {
+      setLibrarySections((currentSections) =>
+        currentSections.map((section) =>
+          section.decks.some((d) => ids.has(d.id))
+            ? { ...section, decks: section.decks.filter((d) => !ids.has(d.id)) }
+            : section,
+        ),
+      );
+      setDeckProgress((currentProgress) => {
+        const next = { ...currentProgress };
+        ids.forEach((id) => delete next[id]);
+        return next;
+      });
+      setTombstones((current) => {
+        const deletedAt = Date.now();
+        return [...ids].reduce((acc, id) => recordDeckDeletion(acc, id, deletedAt), current);
+      });
+      setPinnedDeckIds((current) => current.filter((id) => !ids.has(id)));
+      setRecentDeckIds((current) => current.filter((entry) => !ids.has(entry.id)));
+      setDeckLastViewed((current) => {
+        const next = { ...current };
+        ids.forEach((id) => delete next[id]);
+        return next;
+      });
+      if (currentView.kind === "study" && ids.has(currentView.deckId)) {
+        setView(
+          sectionForOpenDeck
+            ? { kind: "section", sectionId: sectionForOpenDeck.id }
+            : { kind: "home" },
         );
-        setDeckProgress((currentProgress) => {
-          const next = { ...currentProgress };
-          delete next[deckId];
-          return next;
-        });
-        setTombstones((current) => recordDeckDeletion(current, deckId));
-        setPinnedDeckIds((current) => current.filter((id) => id !== deckId));
-        setRecentDeckIds((current) => current.filter((entry) => entry.id !== deckId));
-        setDeckLastViewed((current) => {
-          const next = { ...current };
-          delete next[deckId];
-          return next;
-        });
-        if (currentView.kind === "study" && currentView.deckId === deckId) {
-          setView(
-            sectionForDeck ? { kind: "section", sectionId: sectionForDeck.id } : { kind: "home" },
-          );
-        }
-        setConfirmDialog(null);
-      },
-    );
+      }
+      if (decks.length > 1) setToast(`Deleted ${decks.length} decks.`);
+      setConfirmDialog(null);
+    });
   };
+
+  const handleDeleteDeck = (deckId: string) => handleDeleteDecks([deckId]);
 
   const handleDeleteSection = (sectionId: string) => {
     const section = librarySections.find((s) => s.id === sectionId);
@@ -1695,6 +1731,9 @@ export default function App() {
           togglePinDeck={togglePinDeck}
           onCreateDeck={handleCreateDeck}
           onDeleteDeck={handleDeleteDeck}
+          onDeleteDecks={handleDeleteDecks}
+          onMoveDecks={handleMoveDecks}
+          librarySections={librarySections}
           onUpdateSection={handleUpdateSection}
           onDeleteSection={handleDeleteSection}
         />
