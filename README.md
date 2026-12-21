@@ -403,10 +403,11 @@ None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything se
 
 ## Deployment Notes
 
-- Build output directory: `dist/`
-- App type: static SPA
-- Ensure host is configured to serve `index.html` for unknown routes if client-side routing is introduced later.
-- Current app has a single route/view and no server-side rendering.
+- Production runs the Node server (`npm run start`) on Railway, which serves the built `dist/` assets and the `/api` routes. Static hosting alone can't run cloud sync, sharing, Card of the Day or `/admin`.
+- `.github/workflows/deploy.yml` deploys only after the **CI** workflow passes for a push to `main`, and deploys the exact commit CI checked. A failed or cancelled CI run deploys nothing, and deploys run one at a time.
+- The Railway CLI version is pinned in that workflow; bump it on purpose.
+- `railway.json` sets `/api/health` as the health check. It returns 503 when durable storage is unavailable (for example, `DATABASE_URL` missing in production), so Railway keeps the previous deployment serving instead of switching to a broken one.
+- If Railway's own GitHub auto-deploy is also turned on for this service, it deploys on every push regardless of CI. Turn it off, or enable Railway's "Wait for CI" option, so this workflow is the only path to production.
 
 ## Folder Structure
 
