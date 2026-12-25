@@ -226,7 +226,7 @@ The API counts requests per client address in memory and answers `429` with a `R
 
 Set any of them to `0` to turn it off. `/api/health` is never limited. Behind a reverse proxy the client address comes from the last `X-Forwarded-For` entry; that is on automatically on Railway and controlled by `TRUST_PROXY` elsewhere. Counters live in the server process, so with several replicas each counts separately. Main Hub calls the card-of-the-day and recent-cards routes from one server address, so it shares the read budget — raise `RATE_LIMIT_READS_PER_MINUTE` if it polls more often than a few times a second.
 
-For real deployment, publish the generated `dist/` assets to any static hosting provider.
+For real deployment, run the Node server (`npm run start`) so the `/api` routes are available; see Deployment Notes. A static host serving only `dist/` gives you the app without cloud sync, sharing or Card of the Day.
 
 ### Viewing what is stored in the cloud
 
@@ -404,10 +404,8 @@ None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything se
 ## Deployment Notes
 
 - Production runs the Node server (`npm run start`) on Railway, which serves the built `dist/` assets and the `/api` routes. Static hosting alone can't run cloud sync, sharing, Card of the Day or `/admin`.
-- `.github/workflows/deploy.yml` deploys only after the **CI** workflow passes for a push to `main`, and deploys the exact commit CI checked. A failed or cancelled CI run deploys nothing, and deploys run one at a time.
-- The Railway CLI version is pinned in that workflow; bump it on purpose.
+- Railway deploys from its own GitHub connection on every push to `main`, with **Wait for CI** turned on in the service settings: a commit is deployed only after the GitHub **CI** workflow (`.github/workflows/ci.yml`) passes for it. Keep that setting on — without it, a commit that fails tests still goes to production. There is deliberately no GitHub Actions deploy workflow, so Railway is the only path to production.
 - `railway.json` sets `/api/health` as the health check. It returns 503 when durable storage is unavailable (for example, `DATABASE_URL` missing in production), so Railway keeps the previous deployment serving instead of switching to a broken one.
-- If Railway's own GitHub auto-deploy is also turned on for this service, it deploys on every push regardless of CI. Turn it off, or enable Railway's "Wait for CI" option, so this workflow is the only path to production.
 
 ## Folder Structure
 
