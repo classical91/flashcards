@@ -156,9 +156,18 @@ describe("GET /api/shared-decks/:shareId", () => {
 
   it("refuses to write through the read route", async () => {
     const response = await fetch(`${baseUrl}/api/shared-decks/neverSharedId123`, {
-      method: "DELETE",
+      method: "PUT",
     });
     expect(response.status).toBe(405);
+  });
+
+  // DELETE revokes a link (see sharedDeckRevoke.test.ts); one that never
+  // existed is simply not found.
+  it("reports revoking an unknown link as not found", async () => {
+    const response = await fetch(`${baseUrl}/api/shared-decks/neverSharedId123`, {
+      method: "DELETE",
+    });
+    expect(response.status).toBe(404);
   });
 });
 

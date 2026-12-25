@@ -1,3 +1,7 @@
+// pg ships no types and the repo doesn't take @types/pg for test-only use
+// (see dailyCardPostgres.test.ts); the few calls below are typed by hand.
+// @ts-expect-error -- untyped module
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   type ApiServer,
@@ -142,5 +146,106 @@ describe.skipIf(!databaseUrl)("PostgreSQL library history (FC-005)", () => {
     });
     expect(deleted.status).toBe(200);
     expect(await versionsOf(libraryId)).toEqual([]);
+  });
+});
+
+describe.skipIf(!databaseUrl)("PostgreSQL share links (FC-007)", () => {
+  let server: ApiServer;
+  let db: {
+    query: (
+      sql: string,
+      params?: unknown[],
+    ) => Promise<{ rowCount: number; rows: Record<string, unknown>[] }>;
+    end: () => Promise<void>;
+  };
+  const adminToken = "postgres-share-admin-token";
+
+  beforeAll(async () => {
+    server = await startApiServer(4630, {
+      DATABASE_URL: databaseUrl ?? "",
+      ALLOW_MEMORY_STORAGE: "",
+      ADMIN_TOKEN: adminToken,
+    });
+    db = new pg.Pool({ connectionString: databaseUrl });
+  });
+  afterAll(async () => {
+    server?.stop();
+    await db?.end();
+  });
+
+  const share = async () =>
+    (await (
+      await fetch(`${server.baseUrl}/api/shared-decks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deck: {
+            id: "d",
+            title: "Deck",
+            subtitle: "",
+            cards: [{ id: "c", term: "t", definition: "d" }],
+          },
+          section: { id: "s", title: "Topic", description: "" },
+        }),
+      })
+    ).json()) as { shareId: string; manageToken: string };
+  const read = (shareId: string) => fetch(`${server.baseUrl}/api/shared-decks/${shareId}`);
+
+  it("stores only a hash of the manage token, and revokes with it", async () => {
+    const { shareId, manageToken } = await share();
+    const row = await db.query(`SELECT manage_token_hash FROM shared_decks WHERE share_id = $1`, [
+      shareId,
+    ]);
+    expect(row.rows[0].manage_token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.rows[0].manage_token_hash).not.toContain(manageToken);
+
+    const revoked = await fetch(`${server.baseUrl}/api/shared-decks/${shareId}`, {
+      method: "DELETE",
+      headers: { "X-Share-Token": manageToken },
+    });
+    expect(revoked.status).toBe(200);
+    expect(
+      (await db.query(`SELECT 1 FROM shared_decks WHERE share_id = $1`, [shareId])).rowCount,
+    ).toBe(0);
+  });
+
+  it("treats an expired link as gone", async () => {
+    const { shareId } = await share();
+    await db.query(
+      `UPDATE shared_decks SET expires_at = NOW() - INTERVAL '1 minute' WHERE share_id = $1`,
+      [shareId],
+    );
+    expect((await read(shareId)).status).toBe(404);
+  });
+
+  it("leaves links from before manage tokens to an admin", async () => {
+    const shareId = `legacy${Date.now()}`;
+    await db.query(`INSERT INTO shared_decks (share_id, data) VALUES ($1, $2::jsonb)`, [
+      shareId,
+      JSON.stringify({
+        version: 1,
+        sharedAt: new Date().toISOString(),
+        deck: {
+          id: "d",
+          title: "Old",
+          subtitle: "",
+          cards: [{ id: "c", term: "t", definition: "d" }],
+        },
+        section: { id: "s", title: "Topic", description: "" },
+      }),
+    ]);
+    expect((await read(shareId)).status).toBe(200);
+
+    const byToken = await fetch(`${server.baseUrl}/api/shared-decks/${shareId}`, {
+      method: "DELETE",
+      headers: { "X-Share-Token": "anything" },
+    });
+    expect(byToken.status).toBe(403);
+
+    const byAdmin = await fetch(`${server.baseUrl}/api/shared-decks/${shareId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(byAdmin.status).toBe(200);
   });
 });
