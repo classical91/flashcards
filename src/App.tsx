@@ -1,11 +1,4 @@
-import {
-  startTransition,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { startTransition, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Deck,
   DeckSection,
@@ -13,7 +6,9 @@ import {
   parsePastedFlashcards,
   withCardIds,
 } from "./data/deckBuilder";
-import { createLibrarySnapshot } from "./data/librarySnapshot";
+import { createLibrarySnapshot, parseLibrarySnapshot } from "./data/librarySnapshot";
+import { RestoreTooLargeError, replaceLibraryContent } from "./lib/restore";
+import { LibraryVersion, fetchLibraryVersion } from "./lib/sync";
 import {
   ACCENT_STORAGE_KEY,
   CARD_LIST_LAYOUT_STORAGE_KEY,
@@ -133,7 +128,12 @@ import { QuizOverlay } from "./components/QuizOverlay";
 import { AUTOPLAY_SECONDS_OPTIONS } from "./lib/autoplay";
 import { loadSavedView, saveView } from "./lib/savedView";
 import { copyText } from "./lib/clipboard";
-import { AI_PROVIDERS, AiProvider, buildAiChatUrl, buildDefinitionRefreshPrompt } from "./lib/aiExport";
+import {
+  AI_PROVIDERS,
+  AiProvider,
+  buildAiChatUrl,
+  buildDefinitionRefreshPrompt,
+} from "./lib/aiExport";
 import { Icon } from "./components/Icons";
 
 const AUTOPLAY_SECONDS_KEY = "flashcards.autoplaySeconds.v1";
@@ -185,6 +185,7 @@ export default function App() {
   const [isSharingDeck, setIsSharingDeck] = useState(false);
   const [showSyncPanel, setShowSyncPanel] = useState(false);
   const [backupMessage, setBackupMessage] = useState("");
+  const [versionMessage, setVersionMessage] = useState("");
   // True while this browser is refusing to save (storage full or blocked).
   const persistenceFailing = useSyncExternalStore(
     subscribePersistenceHealth,
@@ -241,6 +242,10 @@ export default function App() {
     () => ({ librarySections, deckProgress, tombstones, preferences }),
     [librarySections, deckProgress, tombstones, preferences],
   );
+  // For callbacks that run after an await or a confirmation, when the state
+  // they closed over may be out of date (a cloud merge can land meanwhile).
+  const libraryStateRef = useRef(libraryState);
+  libraryStateRef.current = libraryState;
 
   // Applies a completed cloud merge in one pass. Preferences are written back
   // with the merge's own timestamp rather than through the UI setters below,
@@ -303,7 +308,6 @@ export default function App() {
     [selectedDeck, deckProgress],
   );
 
-
   const isShuffled = !!selectedDeck && studyOrder?.deckId === selectedDeck.id;
   const isReviewing = !!selectedDeck && reviewDeckId === selectedDeck.id;
   const isStudyingStarred = !!selectedDeck && starredDeckId === selectedDeck.id && !isReviewing;
@@ -337,7 +341,14 @@ export default function App() {
       return orderedCards.filter((card) => starredCardIds.has(card.id));
     }
     return orderedCards;
-  }, [orderedCards, activeProgress?.reviews, isReviewing, reviewNow, isStudyingStarred, starredCardIds]);
+  }, [
+    orderedCards,
+    activeProgress?.reviews,
+    isReviewing,
+    reviewNow,
+    isStudyingStarred,
+    starredCardIds,
+  ]);
 
   const deckReviewCounts = useMemo(
     () =>
@@ -613,7 +624,11 @@ export default function App() {
         // deck the deck's own first card sits somewhere in the middle.
         (progress) => ({
           ...(isStudyingStarred
-            ? resetCardsProgress(progress, toolCards.map((card) => card.id), now)
+            ? resetCardsProgress(
+                progress,
+                toolCards.map((card) => card.id),
+                now,
+              )
             : resetDeckProgress(selectedDeck, now, progress)),
           currentCardId: (isStudyingStarred ? visibleCards : orderedCards)[0]?.id ?? "",
           isFlipped: false,
@@ -838,10 +853,7 @@ export default function App() {
       });
     }
     setRecentDeckIds((prev) =>
-      [{ id: deckId, viewedAt }, ...prev.filter((e) => e.id !== deckId)].slice(
-        0,
-        MAX_RECENT_DECKS,
-      ),
+      [{ id: deckId, viewedAt }, ...prev.filter((e) => e.id !== deckId)].slice(0, MAX_RECENT_DECKS),
     );
     setDeckLastViewed((prev) => ({ ...prev, [deckId]: viewedAt }));
   };
@@ -1014,7 +1026,10 @@ export default function App() {
         setStudyOrder((current) => {
           const cardIdMap = current && cardIdMaps.get(current.deckId);
           return current && cardIdMap
-            ? { deckId: current.deckId, cardIds: current.cardIds.map((id) => cardIdMap.get(id) ?? id) }
+            ? {
+                deckId: current.deckId,
+                cardIds: current.cardIds.map((id) => cardIdMap.get(id) ?? id),
+              }
             : current;
         });
         if (selectedDeck && cardIdMaps.has(selectedDeck.id)) setCardEdits({});
@@ -1127,10 +1142,78 @@ export default function App() {
               : (merged.librarySections[0]?.decks[0]?.id ?? ""),
           );
         });
-        setBackupMessage(`Restored ${cardCount} card${cardCount === 1 ? "" : "s"} from ${file.name}.`);
+        setBackupMessage(
+          `Restored ${cardCount} card${cardCount === 1 ? "" : "s"} from ${file.name}.`,
+        );
         setConfirmDialog(null);
       },
       { confirmLabel: "Restore", tone: "primary" },
+    );
+  };
+
+  // Restores an earlier cloud version as a replacement, not a merge (see
+  // replaceLibraryContent). Auto-save then sends it to the cloud, and every
+  // other device follows it on its next sync.
+  const handleRestoreVersion = async (version: LibraryVersion) => {
+    const activeSyncKey = cloudSync.connectedSyncKey;
+    if (!activeSyncKey) return;
+    setVersionMessage("Loading that version…");
+    let snapshot;
+    try {
+      snapshot = parseLibrarySnapshot(
+        (await fetchLibraryVersion(activeSyncKey, version.revision)).snapshot,
+      );
+    } catch (error) {
+      setVersionMessage(
+        error instanceof Error ? error.message : "That version couldn't be loaded.",
+      );
+      return;
+    }
+    if (!snapshot) {
+      setVersionMessage("That version couldn't be read.");
+      return;
+    }
+    setVersionMessage("");
+
+    const when = new Date(version.updatedAt).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    const restoredSnapshot = snapshot;
+    askConfirm(
+      `Restore the library as it was on ${when} (${version.deckCount} deck` +
+        `${version.deckCount === 1 ? "" : "s"}, ${version.cardCount} card` +
+        `${version.cardCount === 1 ? "" : "s"})? Topics, decks and cards that aren't in that ` +
+        "version are removed on every device. Study progress is kept. If you might want the " +
+        "current library back, download a backup first.",
+      () => {
+        let next: LibraryState;
+        try {
+          next = replaceLibraryContent(libraryStateRef.current, restoredSnapshot);
+        } catch (error) {
+          setVersionMessage(
+            error instanceof RestoreTooLargeError
+              ? error.message
+              : "That version couldn't be restored.",
+          );
+          setConfirmDialog(null);
+          return;
+        }
+        const deckIds = new Set(flattenDecks(next.librarySections).map((deck) => deck.id));
+        startTransition(() => {
+          applyMergedState(
+            next,
+            deckIds.has(selectedDeckId)
+              ? selectedDeckId
+              : (next.librarySections[0]?.decks[0]?.id ?? ""),
+          );
+        });
+        setVersionMessage(
+          `Restored the version from ${when}. Your other devices pick it up when they next sync.`,
+        );
+        setConfirmDialog(null);
+      },
+      { confirmLabel: "Restore", tone: "danger" },
     );
   };
 
@@ -1605,8 +1688,8 @@ export default function App() {
       {persistenceFailing && (
         <div className="storage-warning" role="alert">
           <span>
-            This browser isn&rsquo;t saving your changes, so they could be lost when you close
-            the page. Download a backup to keep them.
+            This browser isn&rsquo;t saving your changes, so they could be lost when you close the
+            page. Download a backup to keep them.
           </span>
           <button type="button" onClick={handleDownloadBackup}>
             Download backup
@@ -1658,6 +1741,9 @@ export default function App() {
           backupMessage={backupMessage}
           onDownloadBackup={handleDownloadBackup}
           onRestoreBackup={handleRestoreBackup}
+          connectedSyncKey={cloudSync.connectedSyncKey}
+          versionMessage={versionMessage}
+          onRestoreVersion={handleRestoreVersion}
           showThemesPanel={showThemesPanel}
           setShowThemesPanel={setShowThemesPanel}
           theme={theme}

@@ -194,7 +194,7 @@ There are no user accounts or per-user permissions. Anyone with a sync key can a
 
 ### Why new libraries need a generated key
 
-Generated keys are `fc_` followed by 24 random hex characters — 96 bits, which is not guessable. A hand-typed key like `flashcards` or `password` is, and because a write is an in-place upsert with no history, guessing a key means being able to **overwrite a library unrecoverably**, not merely read it.
+Generated keys are `fc_` followed by 24 random hex characters — 96 bits, which is not guessable. A hand-typed key like `flashcards` or `password` is, and guessing a key means being able to **overwrite a library**, not merely read it. Earlier versions are kept (see below), but only for a while, and anyone holding the key can read them too.
 
 So creating a library requires a key that came from the generator (the `fc_` prefix plus at least 16 more characters). This gates creation only:
 
@@ -211,6 +211,14 @@ For durable cross-device storage, configure `DATABASE_URL` for the Node server. 
 Every library has a revision number. The app sends the revision it last saw in `If-Match` on every save — `0` when it has not loaded the library yet — and the server answers `409` with the current cloud snapshot when the cloud has moved on, which the app merges and saves again. Two devices creating the same library at the same moment get the same treatment: one wins, the other receives a `409` with the winner's snapshot. Saves from one device are sent one at a time, and a response that arrives after you switch to another key is ignored.
 
 A `PUT` without `If-Match` is still accepted, for older integrations, and overwrites whatever is in the cloud. Set `REQUIRE_LIBRARY_REVISION=true` once every writer sends `If-Match`; the server then answers `428` to unconditional writes.
+
+### Earlier versions
+
+Saves replace the library in place, so the server keeps earlier copies to undo a bad one. Before an update it copies the version being replaced into `library_history` when the newest kept copy is at least `LIBRARY_HISTORY_INTERVAL_MINUTES` old (default 10), and always when the save removes at least 10 cards and 20% of them. Auto-save runs after every edit, so this keeps roughly one copy per 10 minutes of editing plus the version before any large deletion. The newest `LIBRARY_HISTORY_LIMIT` copies (default 50) are kept per library; `0` turns history off. Deleting a library from `/admin` deletes its history too.
+
+In the app, **⋯ → ☁ Sync → Earlier versions** lists them while the device is connected. **Restore** _replaces_ the topics, decks and cards with that version rather than merging it: everything in the version is stamped as changed now, and everything not in it gets a deletion record, so other devices follow the restore when they next sync instead of merging today's content back. Study progress from both versions is kept, and preferences are not changed. The restore is an ordinary save, so the version it replaces may itself be kept in the history. To be sure you can go back, download a backup first.
+
+`GET /api/libraries/:id/history` lists versions (revision, `updatedAt`, section/deck/card counts) and `GET /api/libraries/:id/history/:revision` returns one version's snapshot. Like reading the library, the sync key is the only credential, and both count against the read rate limit.
 
 ### Rate limits
 
@@ -385,17 +393,19 @@ included.
 
 ### Server (Node API)
 
-| Variable                   | Required          | Description                                                                                                                                                                                                        |
-| -------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DATABASE_URL`             | Yes in production | PostgreSQL connection string. Without it the server uses in-memory storage (data lost on restart).                                                                                                                 |
-| `PORT`                     | No                | HTTP port for the Node server (default: `3000`).                                                                                                                                                                   |
-| `ALLOW_MEMORY_STORAGE`     | No                | Set to `true` to allow in-memory fallback even when `NODE_ENV=production`. Useful for local staging runs without a database.                                                                                       |
-| `ADMIN_TOKEN`              | No                | Strong admin password and bearer token. Enables `/admin`, the library directory API, and confirmed deletion. When unset, all admin API routes return 404.                                                          |
-| `ADMIN_USERNAME`           | No                | Username for `/admin`. Defaults to `admin`.                                                                                                                                                                        |
-| `ALLOW_CUSTOM_LIBRARY_IDS` | No                | Set to `true` to let a **new** cloud library be created under any well-formed id instead of only a generated `fc_…` key. Leave unset otherwise — it re-opens the guessable-key problem described under Cloud Sync. |
-| `REQUIRE_LIBRARY_REVISION` | No                | Set to `true` to reject library saves that do not send `If-Match` (see Revisions and conflicts).                                                                                                                   |
-| `TRUST_PROXY`              | No                | `true` to count rate limits by the last `X-Forwarded-For` entry, `false` to use the socket address. Defaults to `true` on Railway and `false` elsewhere.                                                           |
-| `RATE_LIMIT_*`             | No                | Per-client request budgets; see Rate limits under Cloud Sync. `0` disables one.                                                                                                                                    |
+| Variable                           | Required          | Description                                                                                                                                                                                                        |
+| ---------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`                     | Yes in production | PostgreSQL connection string. Without it the server uses in-memory storage (data lost on restart).                                                                                                                 |
+| `PORT`                             | No                | HTTP port for the Node server (default: `3000`).                                                                                                                                                                   |
+| `ALLOW_MEMORY_STORAGE`             | No                | Set to `true` to allow in-memory fallback even when `NODE_ENV=production`. Useful for local staging runs without a database.                                                                                       |
+| `ADMIN_TOKEN`                      | No                | Strong admin password and bearer token. Enables `/admin`, the library directory API, and confirmed deletion. When unset, all admin API routes return 404.                                                          |
+| `ADMIN_USERNAME`                   | No                | Username for `/admin`. Defaults to `admin`.                                                                                                                                                                        |
+| `ALLOW_CUSTOM_LIBRARY_IDS`         | No                | Set to `true` to let a **new** cloud library be created under any well-formed id instead of only a generated `fc_…` key. Leave unset otherwise — it re-opens the guessable-key problem described under Cloud Sync. |
+| `REQUIRE_LIBRARY_REVISION`         | No                | Set to `true` to reject library saves that do not send `If-Match` (see Revisions and conflicts).                                                                                                                   |
+| `TRUST_PROXY`                      | No                | `true` to count rate limits by the last `X-Forwarded-For` entry, `false` to use the socket address. Defaults to `true` on Railway and `false` elsewhere.                                                           |
+| `LIBRARY_HISTORY_LIMIT`            | No                | Earlier versions kept per library (default `50`; `0` disables history). See Earlier versions under Cloud Sync.                                                                                                     |
+| `LIBRARY_HISTORY_INTERVAL_MINUTES` | No                | Minimum gap between two ordinary copies of a library (default `10`). A save that removes many cards is always copied.                                                                                              |
+| `RATE_LIMIT_*`                     | No                | Per-client request budgets; see Rate limits under Cloud Sync. `0` disables one.                                                                                                                                    |
 
 ### Client (Vite build-time)
 
@@ -470,6 +480,7 @@ None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything se
 - `src/lib/srs.ts`: the spaced-repetition scheduler and review queue.
 - `src/lib/syncCoordinator.ts`: per-key revisions, serialized saves and stale-response guards for cloud sync (used by `src/hooks/useCloudSync.ts`).
 - `server-rate-limit.mjs`: the API's in-memory per-client rate limiter.
+- `server-library-history.mjs`: which earlier library versions the server keeps; `src/lib/restore.ts` turns one back into the current library on every device.
 - `.github/workflows/ci.yml`: tests, typecheck, lint and build on every pull request.
 - `src/lib/backup.ts`: backup file naming, serialisation and reading.
 - `src/lib/search.ts`: home search across deck names and card content.
@@ -494,7 +505,7 @@ None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything se
 ## Known Limitations / TODO Signals
 
 - No user accounts are implemented; anyone with the same sync key can access or edit that cloud library.
-- Library writes overwrite in place; there is no snapshot history, so a bad or hostile write cannot be rolled back.
+- Library history is bounded (50 copies, at most one per 10 minutes by default), so a bad write noticed only after a long stretch of further editing may have aged out.
 - `/api/libraries/:id` is unauthenticated. It is rate-limited per client address, which slows guessing of short keys predating the generated-key rule but does not stop a distributed attempt.
 - Share links cannot be revoked or listed, and shared deck snapshots are never garbage-collected.
 - Large starter content is embedded directly in TypeScript source files.
