@@ -56,11 +56,33 @@ export const createSharedDeck = async (deck: Deck, section: DeckSection) => {
     }),
   });
   if (!response.ok) throw new Error(await getFetchErrorMessage(response));
-  const payload = (await response.json().catch(() => ({}))) as { shareId?: unknown };
+  const payload = (await response.json().catch(() => ({}))) as {
+    shareId?: unknown;
+    manageToken?: unknown;
+    expiresAt?: unknown;
+  };
   if (typeof payload.shareId !== "string" || !isShareIdValid(payload.shareId)) {
     throw new Error("The server did not return a usable share link.");
   }
-  return payload.shareId;
+  return {
+    shareId: payload.shareId,
+    // Older servers don't issue one; the link then can't be revoked from here.
+    manageToken: typeof payload.manageToken === "string" ? payload.manageToken : null,
+    expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
+  };
+};
+
+/**
+ * Stops sharing a link this device created. Resolves when the link is gone,
+ * including when it had already been revoked or had expired.
+ */
+export const revokeSharedDeck = async (shareId: string, manageToken: string) => {
+  const response = await fetch(`/api/shared-decks/${encodeURIComponent(shareId)}`, {
+    method: "DELETE",
+    headers: { "X-Share-Token": manageToken },
+  });
+  if (response.ok || response.status === 404) return;
+  throw new Error(await getFetchErrorMessage(response));
 };
 
 export const fetchSharedDeck = async (shareId: string): Promise<SharedDeckSnapshot> => {

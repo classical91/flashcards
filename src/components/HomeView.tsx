@@ -15,6 +15,8 @@ import { countReviewQueue } from "../lib/srs";
 import { loadSectionSortMode, safeSetItem } from "../lib/storage";
 import { LibraryVersion } from "../lib/sync";
 import { VersionHistory } from "./VersionHistory";
+import { SharedLinksPanel } from "./SharedLinksPanel";
+import { ConfirmDialog } from "../lib/types";
 import { CardListLayout } from "../lib/constants";
 import {
   AccentColor,
@@ -57,6 +59,12 @@ type HomeViewProps = {
   connectedSyncKey: string | null;
   versionMessage: string;
   onRestoreVersion: (version: LibraryVersion) => void;
+  /** Opens the app's confirm dialog and runs `action` if the user agrees. */
+  confirmAction: (
+    message: string,
+    action: () => void,
+    options?: Pick<ConfirmDialog, "confirmLabel" | "tone">,
+  ) => void;
   // Themes panel
   showThemesPanel: boolean;
   setShowThemesPanel: Dispatch<SetStateAction<boolean>>;
@@ -135,6 +143,7 @@ export function HomeView({
   connectedSyncKey,
   versionMessage,
   onRestoreVersion,
+  confirmAction,
   showThemesPanel,
   setShowThemesPanel,
   theme,
@@ -153,6 +162,7 @@ export function HomeView({
   reviewSummary,
   onStartReview,
 }: HomeViewProps) {
+  const [showSharedLinks, setShowSharedLinks] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [sortMode, setSortMode] = useState(loadSectionSortMode);
   const restoreInputRef = useRef<HTMLInputElement>(null);
@@ -249,6 +259,15 @@ export function HomeView({
                 }}
               >
                 📌 Pinned ({pinnedDeckIds.length})
+              </button>
+              <button
+                className="home-actions-item"
+                onClick={() => {
+                  setShowActionsMenu(false);
+                  setShowSharedLinks((v) => !v);
+                }}
+              >
+                🔗 Share links
               </button>
               <button
                 className="home-actions-item"
@@ -374,6 +393,10 @@ export function HomeView({
             />
           )}
         </div>
+      )}
+
+      {showSharedLinks && (
+        <SharedLinksPanel onClose={() => setShowSharedLinks(false)} confirmAction={confirmAction} />
       )}
 
       {showThemesPanel && (

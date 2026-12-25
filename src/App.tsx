@@ -8,6 +8,7 @@ import {
 } from "./data/deckBuilder";
 import { createLibrarySnapshot, parseLibrarySnapshot } from "./data/librarySnapshot";
 import { RestoreTooLargeError, replaceLibraryContent } from "./lib/restore";
+import { rememberSharedLink } from "./lib/sharedLinks";
 import { LibraryVersion, fetchLibraryVersion } from "./lib/sync";
 import {
   ACCENT_STORAGE_KEY,
@@ -1226,7 +1227,20 @@ export default function App() {
       const deckToShare = isStudyingStarred
         ? { ...selectedDeck, title: `${selectedDeck.title} (starred)`, cards: toolCards }
         : selectedDeck;
-      const shareId = await createSharedDeck(deckToShare, selectedSection);
+      const { shareId, manageToken, expiresAt } = await createSharedDeck(
+        deckToShare,
+        selectedSection,
+      );
+      // Kept so this device can stop sharing it later (Menu → Share links).
+      if (manageToken) {
+        rememberSharedLink({
+          shareId,
+          manageToken,
+          deckTitle: deckToShare.title,
+          createdAt: new Date().toISOString(),
+          expiresAt,
+        });
+      }
       const shareUrl = buildShareUrl(shareId, window.location.origin);
       try {
         await copyText(shareUrl);
@@ -1744,6 +1758,16 @@ export default function App() {
           connectedSyncKey={cloudSync.connectedSyncKey}
           versionMessage={versionMessage}
           onRestoreVersion={handleRestoreVersion}
+          confirmAction={(message, action, options) =>
+            askConfirm(
+              message,
+              () => {
+                setConfirmDialog(null);
+                action();
+              },
+              options,
+            )
+          }
           showThemesPanel={showThemesPanel}
           setShowThemesPanel={setShowThemesPanel}
           theme={theme}

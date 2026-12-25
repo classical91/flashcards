@@ -28,3 +28,5 @@ export const CARD_LIST_LAYOUTS = ["stacked", "side"] as const;
 export type CardListLayout = (typeof CARD_LIST_LAYOUTS)[number];
 export const TOMBSTONES_STORAGE_KEY = "flashcards.tombstones.v1";
 export const PREFERENCES_UPDATED_AT_STORAGE_KEY = "flashcards.preferencesUpdatedAt.v1";
+/** Share links this device created, with the tokens that revoke them. Not synced. */
+export const SHARED_LINKS_STORAGE_KEY = "flashcards.sharedLinks.v1";
