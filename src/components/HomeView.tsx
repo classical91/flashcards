@@ -13,6 +13,8 @@ import { MAX_SEARCH_RESULTS, searchLibrary } from "../lib/search";
 import { formatRelativeTime } from "../lib/format";
 import { countReviewQueue } from "../lib/srs";
 import { loadSectionSortMode, safeSetItem } from "../lib/storage";
+import { LibraryVersion } from "../lib/sync";
+import { VersionHistory } from "./VersionHistory";
 import { CardListLayout } from "../lib/constants";
 import {
   AccentColor,
@@ -51,6 +53,10 @@ type HomeViewProps = {
   backupMessage: string;
   onDownloadBackup: () => void;
   onRestoreBackup: (file: File) => void;
+  /** The cloud library this device is connected to, or null. */
+  connectedSyncKey: string | null;
+  versionMessage: string;
+  onRestoreVersion: (version: LibraryVersion) => void;
   // Themes panel
   showThemesPanel: boolean;
   setShowThemesPanel: Dispatch<SetStateAction<boolean>>;
@@ -126,6 +132,9 @@ export function HomeView({
   backupMessage,
   onDownloadBackup,
   onRestoreBackup,
+  connectedSyncKey,
+  versionMessage,
+  onRestoreVersion,
   showThemesPanel,
   setShowThemesPanel,
   theme,
@@ -356,6 +365,14 @@ export function HomeView({
             </div>
             {backupMessage && <p className="message-line">{backupMessage}</p>}
           </div>
+
+          {connectedSyncKey && (
+            <VersionHistory
+              syncKey={connectedSyncKey}
+              onRestore={onRestoreVersion}
+              message={versionMessage}
+            />
+          )}
         </div>
       )}
 

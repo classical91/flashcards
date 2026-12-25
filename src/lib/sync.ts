@@ -116,3 +116,41 @@ export const fetchCanonicalDailyCard = async (
   if (!response.ok) throw new Error(await getFetchErrorMessage(response));
   return parseCanonicalDailyCard(await response.json(), dateKey, libraryFingerprint(activeSyncKey));
 };
+
+/** One earlier version of a cloud library, as the history route lists it. */
+export type LibraryVersion = {
+  revision: number;
+  updatedAt: string;
+  sectionCount: number;
+  deckCount: number;
+  cardCount: number;
+};
+
+const isLibraryVersion = (value: unknown): value is LibraryVersion => {
+  if (typeof value !== "object" || value === null) return false;
+  const entry = value as Record<string, unknown>;
+  return (
+    typeof entry.revision === "number" &&
+    typeof entry.updatedAt === "string" &&
+    typeof entry.sectionCount === "number" &&
+    typeof entry.deckCount === "number" &&
+    typeof entry.cardCount === "number"
+  );
+};
+
+/** The earlier versions the server keeps for a library, newest first. */
+export const fetchLibraryHistory = async (activeSyncKey: string): Promise<LibraryVersion[]> => {
+  const response = await fetch(`/api/libraries/${encodeURIComponent(activeSyncKey)}/history`);
+  if (!response.ok) throw new Error(await getFetchErrorMessage(response));
+  const payload = (await response.json()) as { versions?: unknown };
+  return Array.isArray(payload.versions) ? payload.versions.filter(isLibraryVersion) : [];
+};
+
+/** One earlier version's snapshot, unparsed. */
+export const fetchLibraryVersion = async (activeSyncKey: string, revision: number) => {
+  const response = await fetch(
+    `/api/libraries/${encodeURIComponent(activeSyncKey)}/history/${revision}`,
+  );
+  if (!response.ok) throw new Error(await getFetchErrorMessage(response));
+  return (await response.json()) as { snapshot?: unknown; updatedAt?: string; revision?: number };
+};

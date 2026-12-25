@@ -2142,6 +2142,35 @@ button {
   color: var(--muted);
 }
 
+.version-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.version-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.version-when {
+  display: block;
+  font-weight: 600;
+}
+
+.version-counts {
+  display: block;
+  font-size: 13px;
+  opacity: 0.75;
+}
+
 .message-line {
   margin: 0;
   padding: 8px 12px;

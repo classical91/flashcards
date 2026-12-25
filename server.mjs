@@ -15,6 +15,7 @@ import {
 } from "./server-daily-card.mjs";
 import { parseRecentLimit, resolveRecentCards } from "./server-recent-cards.mjs";
 import { clientAddress, createRateLimiter, readLimit } from "./server-rate-limit.mjs";
+import { countSnapshot, shouldArchive } from "./server-library-history.mjs";
 
 process.on("uncaughtException", (error) => {
   console.error("Uncaught exception (kept alive):", error);
@@ -61,6 +62,14 @@ const requireLibraryRevision = process.env.REQUIRE_LIBRARY_REVISION === "true";
 const mayCreateLibrary = (libraryId) =>
   allowCustomLibraryIds || generatedLibraryIdPattern.test(libraryId);
 const memoryStore = new Map();
+// libraryId -> earlier versions, oldest first. See library_history.
+const memoryHistoryStore = new Map();
+
+// Earlier versions kept per library (0 turns history off), and the minimum gap
+// between two ordinary copies. See server-library-history.mjs for the policy.
+const historyLimit = readLimit(process.env, "LIBRARY_HISTORY_LIMIT", 50);
+const historyIntervalMs =
+  readLimit(process.env, "LIBRARY_HISTORY_INTERVAL_MINUTES", 10) * 60 * 1000;
 const memorySharedDeckStore = new Map();
 // libraryId -> Map(dateKey -> { deckId, cardId }). See daily_card_selections.
 const memoryDailyCardStore = new Map();
@@ -195,6 +204,23 @@ const initializeDatabase = async () => {
       card_id TEXT NOT NULL,
       selected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (library_id, date_key)
+    )
+  `);
+
+  // Earlier versions of each library, so a bad save can be undone. Rows are
+  // copies of library_snapshots taken just before an update replaced them;
+  // the counts are stored so listing versions never parses the JSON.
+  await activePool.query(`
+    CREATE TABLE IF NOT EXISTS library_history (
+      library_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL,
+      archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      section_count INTEGER NOT NULL,
+      deck_count INTEGER NOT NULL,
+      card_count INTEGER NOT NULL,
+      PRIMARY KEY (library_id, revision)
     )
   `);
 
@@ -784,6 +810,26 @@ const getLibrarySnapshot = async (libraryId) => {
   };
 };
 
+const archiveInMemory = (libraryId, outgoing, incoming) => {
+  if (historyLimit === 0) return;
+  const versions = memoryHistoryStore.get(libraryId) ?? [];
+  const newest = versions[versions.length - 1];
+  const now = Date.now();
+  if (
+    !shouldArchive({
+      outgoing: outgoing.snapshot,
+      incoming,
+      lastArchivedAt: newest ? newest.archivedAt : null,
+      now,
+      intervalMs: historyIntervalMs,
+    })
+  ) {
+    return;
+  }
+  versions.push({ ...outgoing, archivedAt: now, counts: countSnapshot(outgoing.snapshot) });
+  memoryHistoryStore.set(libraryId, versions.slice(-historyLimit));
+};
+
 const saveToMemory = (libraryId, snapshot, expectedRevision, allowCreate) => {
   const existing = memoryStore.get(libraryId);
   if (!existing && !allowCreate) {
@@ -793,11 +839,127 @@ const saveToMemory = (libraryId, snapshot, expectedRevision, allowCreate) => {
   if (expectedRevision !== null && currentRevision !== expectedRevision) {
     return { conflict: true, current: existing ?? null };
   }
+  if (existing) archiveInMemory(libraryId, existing, snapshot);
   const nextRevision = currentRevision + 1;
   const updatedAt = new Date().toISOString();
   const record = { snapshot, updatedAt, revision: nextRevision };
   memoryStore.set(libraryId, record);
   return { ...record, created: !existing };
+};
+
+/**
+ * Copies the outgoing version of a library into library_history when the
+ * retention policy says to, then trims the library's history to the limit.
+ * Runs inside the caller's transaction, with the library row locked.
+ */
+const archiveInPostgres = async (client, libraryId, current, incoming) => {
+  if (historyLimit === 0) return;
+  const newest = await client.query(
+    `SELECT MAX(archived_at) AS archived_at FROM library_history WHERE library_id = $1`,
+    [libraryId],
+  );
+  const lastArchivedAt = newest.rows[0]?.archived_at
+    ? new Date(newest.rows[0].archived_at).getTime()
+    : null;
+  if (
+    !shouldArchive({
+      outgoing: current.data,
+      incoming,
+      lastArchivedAt,
+      now: Date.now(),
+      intervalMs: historyIntervalMs,
+    })
+  ) {
+    return;
+  }
+  const counts = countSnapshot(current.data);
+  await client.query(
+    `
+      INSERT INTO library_history
+        (library_id, revision, data, updated_at, section_count, deck_count, card_count)
+      VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)
+      ON CONFLICT (library_id, revision) DO NOTHING
+    `,
+    [
+      libraryId,
+      current.revision,
+      JSON.stringify(current.data),
+      current.updated_at,
+      counts.sections,
+      counts.decks,
+      counts.cards,
+    ],
+  );
+  await client.query(
+    `
+      DELETE FROM library_history
+      WHERE library_id = $1
+        AND revision NOT IN (
+          SELECT revision FROM library_history
+          WHERE library_id = $1
+          ORDER BY revision DESC
+          LIMIT $2
+        )
+    `,
+    [libraryId, historyLimit],
+  );
+};
+
+const listLibraryHistory = async (libraryId) => {
+  const toEntry = (revision, updatedAt, counts) => ({
+    revision,
+    updatedAt,
+    sectionCount: counts.sections,
+    deckCount: counts.decks,
+    cardCount: counts.cards,
+  });
+
+  await databaseReady;
+  if (!pool) {
+    return (memoryHistoryStore.get(libraryId) ?? [])
+      .map((version) => toEntry(version.revision, version.updatedAt, version.counts))
+      .reverse();
+  }
+
+  const result = await pool.query(
+    `
+      SELECT revision, updated_at, section_count, deck_count, card_count
+      FROM library_history
+      WHERE library_id = $1
+      ORDER BY revision DESC
+    `,
+    [libraryId],
+  );
+  return result.rows.map((row) =>
+    toEntry(row.revision, row.updated_at, {
+      sections: row.section_count,
+      decks: row.deck_count,
+      cards: row.card_count,
+    }),
+  );
+};
+
+const getLibraryHistoryVersion = async (libraryId, revision) => {
+  await databaseReady;
+  if (!pool) {
+    const version = (memoryHistoryStore.get(libraryId) ?? []).find(
+      (entry) => entry.revision === revision,
+    );
+    return version
+      ? { snapshot: version.snapshot, updatedAt: version.updatedAt, revision: version.revision }
+      : null;
+  }
+
+  const result = await pool.query(
+    `SELECT data, updated_at, revision FROM library_history WHERE library_id = $1 AND revision = $2`,
+    [libraryId, revision],
+  );
+  if (!result.rowCount) return null;
+  return {
+    snapshot: result.rows[0].data,
+    updatedAt: result.rows[0].updated_at,
+    revision: result.rows[0].revision,
+  };
 };
 
 const saveLibrarySnapshot = async (
@@ -837,6 +999,8 @@ const saveLibrarySnapshot = async (
         await client.query("ROLLBACK");
         return { conflict: true, current: toRecord(current) };
       }
+
+      await archiveInPostgres(client, libraryId, current, snapshot);
 
       // The row is locked FOR UPDATE, so nothing can change it between the
       // check above and this write.
@@ -1276,6 +1440,7 @@ const listLibrarySummaries = async (limit) => {
 const deleteLibrarySnapshot = async (libraryId) => {
   if (!pool) {
     memoryDailyCardStore.delete(libraryId);
+    memoryHistoryStore.delete(libraryId);
     return memoryStore.delete(libraryId);
   }
 
@@ -1283,10 +1448,13 @@ const deleteLibrarySnapshot = async (libraryId) => {
 
   if (!pool) {
     memoryDailyCardStore.delete(libraryId);
+    memoryHistoryStore.delete(libraryId);
     return memoryStore.delete(libraryId);
   }
 
   await pool.query(`DELETE FROM daily_card_selections WHERE library_id = $1`, [libraryId]);
+  // Deleting a library is meant to remove its content, so its history goes too.
+  await pool.query(`DELETE FROM library_history WHERE library_id = $1`, [libraryId]);
 
   const result = await pool.query(
     `
@@ -1748,6 +1916,52 @@ const handleApiRequest = async (
       updatedAt: record.updatedAt,
       storage: storageKind,
     });
+  }
+
+  // Earlier versions of a library (see library_history). Like GET on the
+  // library itself, the sync key is the credential: anyone who can read the
+  // library can read what it used to hold. Read-only — restoring is a normal
+  // save from the app, so it gets the usual revision checks and is itself
+  // recorded in the history.
+  const historyMatch = pathname.match(
+    /^\/api\/libraries\/([A-Za-z0-9_-]{1,200})\/history(?:\/([0-9]{1,9}))?$/,
+  );
+
+  if (historyMatch) {
+    const libraryId = historyMatch[1];
+
+    if (!libraryIdPattern.test(libraryId)) {
+      return sendJson(response, 400, {
+        error: "invalid_library_id",
+        message:
+          "Library IDs must be 8-120 characters long and use only letters, numbers, hyphens, or underscores.",
+      });
+    }
+
+    if (request.method !== "GET") {
+      return sendJson(response, 405, {
+        error: "method_not_allowed",
+        message: "Only GET is supported for library history.",
+      });
+    }
+
+    if (historyMatch[2] === undefined) {
+      return sendJson(response, 200, {
+        versions: await listLibraryHistory(libraryId),
+        storage: storageKind,
+      });
+    }
+
+    const version = await getLibraryHistoryVersion(libraryId, Number(historyMatch[2]));
+
+    if (!version) {
+      return sendJson(response, 404, {
+        error: "version_not_found",
+        message: "That earlier version of the library is no longer kept.",
+      });
+    }
+
+    return sendJson(response, 200, { ...version, storage: storageKind });
   }
 
   const libraryMatch = pathname.match(/^\/api\/libraries\/([A-Za-z0-9_-]{1,200})$/);
