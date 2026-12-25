@@ -83,3 +83,64 @@ describe.skipIf(!databaseUrl)("PostgreSQL library writes under concurrency", () 
     expect(await revisionOf(libraryId)).toBe(2);
   });
 });
+
+describe.skipIf(!databaseUrl)("PostgreSQL library history (FC-005)", () => {
+  let server: ApiServer;
+  const adminToken = "postgres-history-admin-token";
+
+  beforeAll(async () => {
+    server = await startApiServer(4627, {
+      DATABASE_URL: databaseUrl ?? "",
+      ALLOW_MEMORY_STORAGE: "",
+      LIBRARY_HISTORY_INTERVAL_MINUTES: "0",
+      LIBRARY_HISTORY_LIMIT: "3",
+      ADMIN_TOKEN: adminToken,
+    });
+  });
+  afterAll(() => server?.stop());
+
+  const versionsOf = async (libraryId: string) =>
+    (
+      (await (await fetch(`${server.baseUrl}/api/libraries/${libraryId}/history`)).json()) as {
+        versions: { revision: number; cardCount: number }[];
+      }
+    ).versions;
+
+  it("keeps the newest versions and serves their content", async () => {
+    const libraryId = freshLibraryId();
+    for (let revision = 0; revision < 6; revision += 1) {
+      const response = await putLibrary(
+        server.baseUrl,
+        libraryId,
+        sampleSnapshot(`v${revision + 1}`),
+        {
+          "If-Match": String(revision),
+        },
+      );
+      expect(response.status).toBe(200);
+    }
+
+    const versions = await versionsOf(libraryId);
+    expect(versions.map((version) => version.revision)).toEqual([5, 4, 3]);
+    expect(versions[0].cardCount).toBe(1);
+
+    const version = (await (
+      await fetch(`${server.baseUrl}/api/libraries/${libraryId}/history/3`)
+    ).json()) as { snapshot: { librarySections: { decks: { cards: { term: string }[] }[] }[] } };
+    expect(version.snapshot.librarySections[0].decks[0].cards[0].term).toBe("v3");
+  });
+
+  it("deletes a library's history along with the library", async () => {
+    const libraryId = freshLibraryId();
+    await putLibrary(server.baseUrl, libraryId, sampleSnapshot("a"), { "If-Match": "0" });
+    await putLibrary(server.baseUrl, libraryId, sampleSnapshot("b"), { "If-Match": "1" });
+    expect(await versionsOf(libraryId)).toHaveLength(1);
+
+    const deleted = await fetch(`${server.baseUrl}/api/admin/libraries/${libraryId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${adminToken}`, "X-Confirm-Library-Id": libraryId },
+    });
+    expect(deleted.status).toBe(200);
+    expect(await versionsOf(libraryId)).toEqual([]);
+  });
+});
