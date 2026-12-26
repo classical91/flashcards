@@ -66,3 +66,53 @@ describe("client bundle", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+// FC-010: a sync key is the library's only credential, so it must never come
+// from Math.random, and its README-stated 96 bits must be real.
+describe("createSyncKey randomness (FC-010)", () => {
+  it("uses 12 bytes from crypto.getRandomValues, all of them in the key", async () => {
+    const { createSyncKey } = await import("../lib/sync");
+    const spy = vi.spyOn(globalThis.crypto, "getRandomValues").mockImplementation((array) => {
+      new Uint8Array(array.buffer).fill(0xab);
+      return array;
+    });
+    try {
+      expect(createSyncKey()).toBe(`fc_${"ab".repeat(12)}`);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("refuses rather than falling back to Math.random without Web Crypto", async () => {
+    const { createSyncKey, SecureRandomUnavailableError } = await import("../lib/sync");
+    const random = vi.spyOn(Math, "random");
+    vi.stubGlobal("crypto", undefined);
+    try {
+      expect(() => createSyncKey()).toThrow(SecureRandomUnavailableError);
+      expect(random).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      random.mockRestore();
+    }
+  });
+
+  it("starts without a key, rather than crashing, when no secure randomness exists", () => {
+    vi.stubGlobal("crypto", undefined);
+    try {
+      const storage = createStorage();
+      expect(loadSyncKey(storage)).toBe("");
+      expect(storage.setItem).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("no longer contains a Math.random path", () => {
+    const source = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "sync.ts"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/Math\.random\s*\(/);
+  });
+});

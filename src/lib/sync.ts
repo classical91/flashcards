@@ -17,25 +17,34 @@ export const isSyncKeyValid = (value: string) => syncKeyPattern.test(value);
  * which is what stops a hand-typed key like "flashcards" from opening a
  * guessable one.
  */
+export class SecureRandomUnavailableError extends Error {
+  constructor() {
+    super(
+      "This browser can't create a secure sync key. Update it, or paste a key from another device.",
+    );
+    this.name = "SecureRandomUnavailableError";
+  }
+}
+
+/**
+ * A new sync key: `fc_` and 24 hex characters from 12 bytes of Web Crypto
+ * randomness, so 96 random bits.
+ *
+ * There is deliberately no fallback. A sync key is the only credential for a
+ * library, so a predictable key from Math.random would be worse than none.
+ * getRandomValues is in every browser this app runs on and, unlike
+ * randomUUID, works outside secure contexts. (randomUUID was used before, but
+ * its version and variant bits are fixed, so 24 of its hex characters carry
+ * only 90 random bits.)
+ */
 export const createSyncKey = () => {
-  // Typed as possibly-undefined rather than probed with `in`: the DOM lib types
-  // both methods as always present, so `in` narrows the later branches to never.
+  // Typed as possibly-undefined: the DOM lib types it as always present.
   const webCrypto: Crypto | undefined = typeof crypto === "undefined" ? undefined : crypto;
-
-  if (typeof webCrypto?.randomUUID === "function") {
-    return `fc_${webCrypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  if (typeof webCrypto?.getRandomValues !== "function") {
+    throw new SecureRandomUnavailableError();
   }
-
-  if (typeof webCrypto?.getRandomValues === "function") {
-    const bytes = webCrypto.getRandomValues(new Uint8Array(12));
-    return `fc_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-  }
-
-  // Last resort only. Math.random is not cryptographically random and Date.now
-  // is outright predictable, so this sits strictly behind both branches above
-  // rather than being a general fallback.
-  const random = () => Math.random().toString(36).slice(2).padStart(11, "0");
-  return `fc_${`${random()}${random()}`.slice(0, 24)}`;
+  const bytes = webCrypto.getRandomValues(new Uint8Array(12));
+  return `fc_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 };
 
 export const getFetchErrorMessage = async (response: Response) => {

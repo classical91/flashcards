@@ -248,7 +248,14 @@ export const loadSyncKey = (
     return saved.trim();
   }
 
-  const generated = createSyncKey();
+  let generated: string;
+  try {
+    generated = createSyncKey();
+  } catch {
+    // No secure randomness (a very old browser). Start without a key: the
+    // app still works locally and sync stays off until one is pasted in.
+    return "";
+  }
   try {
     storage?.setItem(SYNC_KEY_STORAGE_KEY, generated);
   } catch {

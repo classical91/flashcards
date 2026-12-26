@@ -197,7 +197,14 @@ export function useCloudSync({
   };
 
   const onGenerateSyncKey = () => {
-    const nextSyncKey = createSyncKey();
+    let nextSyncKey: string;
+    try {
+      nextSyncKey = createSyncKey();
+    } catch (error) {
+      setSyncState("error");
+      setSyncMessage(error instanceof Error ? error.message : "Could not create a sync key.");
+      return;
+    }
     disconnect();
     setSyncKey(nextSyncKey);
     setSyncKeyInput(nextSyncKey);
