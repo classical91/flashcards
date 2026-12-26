@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,6 +71,11 @@ const historyLimit = readLimit(process.env, "LIBRARY_HISTORY_LIMIT", 50);
 const historyIntervalMs =
   readLimit(process.env, "LIBRARY_HISTORY_INTERVAL_MINUTES", 10) * 60 * 1000;
 const memorySharedDeckStore = new Map();
+
+// How long a new share link lives unless the request asks otherwise (0 = no
+// expiry), and the longest a request may ask for.
+const sharedDeckDefaultTtlDays = readLimit(process.env, "SHARED_DECK_TTL_DAYS", 0);
+const sharedDeckMaxTtlDays = 365;
 // libraryId -> Map(dateKey -> { deckId, cardId }). See daily_card_selections.
 const memoryDailyCardStore = new Map();
 const adminToken = process.env.ADMIN_TOKEN?.trim() || "";
@@ -230,6 +235,15 @@ const initializeDatabase = async () => {
       data JSONB NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
+  `);
+
+  // A share is revoked with the manage token handed to whoever created it;
+  // only its hash is stored. Links created before this have none and can only
+  // be removed by an admin. expires_at is null for links that never expire.
+  await activePool.query(`
+    ALTER TABLE shared_decks
+    ADD COLUMN IF NOT EXISTS manage_token_hash TEXT,
+    ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ
   `);
 };
 
@@ -1188,22 +1202,27 @@ const claimDailyCardSelection = async (libraryId, dateKey, expected, next, revis
   return { deckId: result.rows[0].deck_id, cardId: result.rows[0].card_id };
 };
 
-const getSharedDeck = async (shareId) => {
-  if (!pool) {
-    return memorySharedDeckStore.get(shareId) ?? null;
-  }
+const hashManageToken = (token) => createHash("sha256").update(token, "utf8").digest("hex");
+const createManageToken = () => randomBytes(24).toString("base64url");
 
+const isExpired = (expiresAt, now = Date.now()) =>
+  expiresAt !== null && expiresAt !== undefined && new Date(expiresAt).getTime() <= now;
+
+/** A live share link, or null when it never existed, was revoked or expired. */
+const getSharedDeck = async (shareId) => {
   await databaseReady;
 
   if (!pool) {
-    return memorySharedDeckStore.get(shareId) ?? null;
+    const record = memorySharedDeckStore.get(shareId);
+    if (!record || isExpired(record.expiresAt)) return null;
+    return record;
   }
 
   const result = await pool.query(
     `
-      SELECT data, updated_at
+      SELECT data, updated_at, expires_at, manage_token_hash
       FROM shared_decks
-      WHERE share_id = $1
+      WHERE share_id = $1 AND (expires_at IS NULL OR expires_at > NOW())
     `,
     [shareId],
   );
@@ -1215,54 +1234,72 @@ const getSharedDeck = async (shareId) => {
   return {
     snapshot: result.rows[0].data,
     updatedAt: result.rows[0].updated_at,
+    expiresAt: result.rows[0].expires_at,
+    manageTokenHash: result.rows[0].manage_token_hash,
   };
 };
 
-const saveSharedDeck = async (shareId, snapshot) => {
-  if (!pool) {
-    const updatedAt = new Date().toISOString();
-
-    memorySharedDeckStore.set(shareId, {
-      snapshot,
-      updatedAt,
-    });
-
-    return {
-      snapshot,
-      updatedAt,
-    };
-  }
-
+const saveSharedDeck = async (shareId, snapshot, manageTokenHash, expiresAt) => {
   await databaseReady;
 
   if (!pool) {
     const updatedAt = new Date().toISOString();
-
-    memorySharedDeckStore.set(shareId, {
-      snapshot,
-      updatedAt,
-    });
-
-    return {
-      snapshot,
-      updatedAt,
-    };
+    const record = { snapshot, updatedAt, expiresAt, manageTokenHash };
+    memorySharedDeckStore.set(shareId, record);
+    return record;
   }
 
   const result = await pool.query(
     `
-      INSERT INTO shared_decks (share_id, data, updated_at)
-      VALUES ($1, $2::jsonb, NOW())
+      INSERT INTO shared_decks (share_id, data, updated_at, manage_token_hash, expires_at)
+      VALUES ($1, $2::jsonb, NOW(), $3, $4)
       RETURNING updated_at
     `,
-    [shareId, JSON.stringify(snapshot)],
+    [shareId, JSON.stringify(snapshot), manageTokenHash, expiresAt],
   );
 
   return {
     snapshot,
     updatedAt: result.rows[0].updated_at,
+    expiresAt,
+    manageTokenHash,
   };
 };
+
+const deleteSharedDeck = async (shareId) => {
+  await databaseReady;
+
+  if (!pool) {
+    return memorySharedDeckStore.delete(shareId);
+  }
+
+  const result = await pool.query(`DELETE FROM shared_decks WHERE share_id = $1`, [shareId]);
+  return result.rowCount > 0;
+};
+
+/** Deletes expired share links so abandoned snapshots don't pile up. */
+const deleteExpiredSharedDecks = async () => {
+  await databaseReady;
+
+  if (!pool) {
+    const now = Date.now();
+    for (const [shareId, record] of memorySharedDeckStore) {
+      if (isExpired(record.expiresAt, now)) memorySharedDeckStore.delete(shareId);
+    }
+    return;
+  }
+
+  await pool.query(`DELETE FROM shared_decks WHERE expires_at IS NOT NULL AND expires_at <= NOW()`);
+};
+
+setInterval(
+  () => {
+    deleteExpiredSharedDecks().catch((error) => {
+      console.error("Failed to delete expired shared decks", error);
+    });
+  },
+  60 * 60 * 1000,
+).unref();
 
 const parseCookies = (request) => {
   const cookieHeader = request.headers.cookie;
@@ -1717,17 +1754,40 @@ const handleApiRequest = async (
       });
     }
 
+    // Optional lifetime in whole days; absent means the server default.
+    let ttlDays = sharedDeckDefaultTtlDays;
+    if (body.expiresInDays !== undefined && body.expiresInDays !== null) {
+      if (
+        !Number.isInteger(body.expiresInDays) ||
+        body.expiresInDays < 1 ||
+        body.expiresInDays > sharedDeckMaxTtlDays
+      ) {
+        return sendJson(response, 400, {
+          error: "invalid_shared_deck",
+          message: `expiresInDays must be a whole number from 1 to ${sharedDeckMaxTtlDays}.`,
+        });
+      }
+      ttlDays = body.expiresInDays;
+    }
+    const expiresAt =
+      ttlDays > 0 ? new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000).toISOString() : null;
+
     const shareId = createShareId();
+    const manageToken = createManageToken();
     const snapshot = {
       version: 1,
       sharedAt: new Date().toISOString(),
       deck: body.deck,
       section: body.section,
     };
-    const record = await saveSharedDeck(shareId, snapshot);
+    const record = await saveSharedDeck(shareId, snapshot, hashManageToken(manageToken), expiresAt);
 
     return sendJson(response, 200, {
       shareId,
+      // Returned only here, never stored in the clear: whoever holds it can
+      // revoke the link.
+      manageToken,
+      expiresAt: record.expiresAt,
       snapshot: record.snapshot,
       updatedAt: record.updatedAt,
       storage: storageKind,
@@ -1761,10 +1821,38 @@ const handleApiRequest = async (
       });
     }
 
+    if (request.method === "DELETE") {
+      const record = await getSharedDeck(shareId);
+
+      if (!record) {
+        return sendJson(response, 404, {
+          error: "shared_deck_not_found",
+          message: "That shared deck link no longer exists.",
+        });
+      }
+
+      const presented = request.headers["x-share-token"];
+      const mayRevoke =
+        isAdminRequestAuthorized(request) ||
+        (typeof presented === "string" &&
+          typeof record.manageTokenHash === "string" &&
+          constantTimeStringEqual(record.manageTokenHash, hashManageToken(presented)));
+
+      if (!mayRevoke) {
+        return sendJson(response, 403, {
+          error: "share_token_invalid",
+          message: "Only the device that created this link, or an admin, can stop sharing it.",
+        });
+      }
+
+      await deleteSharedDeck(shareId);
+      return sendJson(response, 200, { deleted: true, shareId });
+    }
+
     if (request.method !== "GET") {
       return sendJson(response, 405, {
         error: "method_not_allowed",
-        message: "Only GET is supported for shared deck links.",
+        message: "Only GET and DELETE are supported for shared deck links.",
       });
     }
 
@@ -1782,6 +1870,7 @@ const handleApiRequest = async (
       shareId,
       snapshot: record.snapshot,
       updatedAt: record.updatedAt,
+      expiresAt: record.expiresAt ?? null,
       storage: storageKind,
     });
   }

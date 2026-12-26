@@ -385,9 +385,21 @@ other direction: one deck, handed to someone else.
 
 A share is a snapshot, not a subscription: later edits to your copy of the deck
 do not change what someone opening an older link sees. Share links carry no
-authentication — anyone with the id can read that deck — and there is currently
-no way to revoke one, so treat a share link as public. Study progress is never
-included.
+authentication — anyone with the id can read that deck — so treat a share link
+as public until you stop it. Study progress is never included.
+
+- **Stopping a link:** creating a share also returns a random manage token; the
+  server stores only its hash. The device that shared keeps the token in
+  `localStorage` (not in the synced library or backups) and lists its links
+  under **⋯ → 🔗 Share links**, where **Stop sharing** sends
+  `DELETE /api/shared-decks/:id` with `X-Share-Token`. The link then returns
+  404 for everyone; anyone who already added the deck keeps their copy. A link
+  shared from another browser, or before site data was cleared, can only be
+  removed by an admin (`DELETE` with `Authorization: Bearer $ADMIN_TOKEN`), as
+  can links created before manage tokens existed.
+- **Expiry:** `POST /api/shared-decks` accepts `expiresInDays` (1–365), and
+  `SHARED_DECK_TTL_DAYS` sets a server-wide default. With neither, links don't
+  expire. Expired links read as not found and are deleted hourly.
 
 ## Environment Variables
 
@@ -405,6 +417,7 @@ included.
 | `TRUST_PROXY`                      | No                | `true` to count rate limits by the last `X-Forwarded-For` entry, `false` to use the socket address. Defaults to `true` on Railway and `false` elsewhere.                                                           |
 | `LIBRARY_HISTORY_LIMIT`            | No                | Earlier versions kept per library (default `50`; `0` disables history). See Earlier versions under Cloud Sync.                                                                                                     |
 | `LIBRARY_HISTORY_INTERVAL_MINUTES` | No                | Minimum gap between two ordinary copies of a library (default `10`). A save that removes many cards is always copied.                                                                                              |
+| `SHARED_DECK_TTL_DAYS`             | No                | Default lifetime of new share links in days (default `0`: no expiry). A share request can ask for its own `expiresInDays`.                                                                                         |
 | `RATE_LIMIT_*`                     | No                | Per-client request budgets; see Rate limits under Cloud Sync. `0` disables one.                                                                                                                                    |
 
 ### Client (Vite build-time)
@@ -507,7 +520,7 @@ None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything se
 - No user accounts are implemented; anyone with the same sync key can access or edit that cloud library.
 - Library history is bounded (50 copies, at most one per 10 minutes by default), so a bad write noticed only after a long stretch of further editing may have aged out.
 - `/api/libraries/:id` is unauthenticated. It is rate-limited per client address, which slows guessing of short keys predating the generated-key rule but does not stop a distributed attempt.
-- Share links cannot be revoked or listed, and shared deck snapshots are never garbage-collected.
+- Share links can only be stopped from the device that created them (or by an admin), and they don't expire unless `SHARED_DECK_TTL_DAYS` or `expiresInDays` is set.
 - Large starter content is embedded directly in TypeScript source files.
 - Known/Remaining and the review schedule are separate systems; a card can be marked known without ever being graded, and vice versa.
 - The home page counts cards due later today, but the study queue only offers what is ready now, so the two numbers can differ within a day.
