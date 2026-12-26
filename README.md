@@ -86,9 +86,10 @@ This repository is a Vite React app with a small Node API server for cloud libra
   - preferences: pinned decks, recently viewed decks, theme and accent colour
 - Download the whole library as a JSON backup file and restore it later
   (**⋯ → ☁ Sync → Backup file**).
-- Includes starter deck data in `src/data`:
-  - `Positive Adjectives`
-  - `emotions1`
+- Includes starter decks in `src/data`, filed under three topics:
+  - **GPT:** `Positive Adjectives`
+  - **Wikipedia:** `emotions1`, `emotions2`
+  - **Oxford Dictionaries:** empty, for decks you add yourself
 
 ## Tech Stack
 
@@ -194,7 +195,7 @@ There are no user accounts or per-user permissions. Anyone with a sync key can a
 
 ### Why new libraries need a generated key
 
-Generated keys are `fc_` followed by 24 random hex characters — 96 bits, which is not guessable. A hand-typed key like `flashcards` or `password` is, and guessing a key means being able to **overwrite a library**, not merely read it. Earlier versions are kept (see below), but only for a while, and anyone holding the key can read them too.
+Generated keys are `fc_` followed by 24 hex characters from 12 bytes of `crypto.getRandomValues` — 96 random bits, which is not guessable. There is no weaker fallback: a browser without Web Crypto gets no key (sync stays off) rather than a predictable one. A hand-typed key like `flashcards` or `password` is, and guessing a key means being able to **overwrite a library**, not merely read it. Earlier versions are kept (see below), but only for a while, and anyone holding the key can read them too.
 
 So creating a library requires a key that came from the generator (the `fc_` prefix plus at least 16 more characters). This gates creation only:
 
@@ -437,48 +438,24 @@ None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything se
 ├─ index.html
 ├─ package.json
 ├─ vite.config.ts
-├─ tsconfig.json
-├─ tsconfig.node.json
+├─ railway.json
+├─ server.mjs                  Node API and static file server
+├─ server-daily-card.mjs       Card of the Day selection
+├─ server-recent-cards.mjs     recent-cards feed
+├─ server-library-history.mjs  which earlier library versions are kept
+├─ server-rate-limit.mjs       per-client rate limiter
 └─ src/
    ├─ main.tsx
    ├─ App.tsx
    ├─ styles.css
-   ├─ vite-env.d.ts
-   ├─ components/
-   │  ├─ HomeView.tsx
-   │  ├─ StudyView.tsx
-   │  ├─ PinnedView.tsx
-   │  ├─ SectionView.tsx
-   │  └─ Overlays.tsx
-   ├─ hooks/
-   │  ├─ useCloudSync.ts
-   │  ├─ useStudyKeyboard.ts
-   │  └─ useDebouncedPersist.ts
-   ├─ lib/
-   │  ├─ backup.ts
-   │  ├─ constants.ts
-   │  ├─ dailyCard.ts
-   │  ├─ deckUtils.ts
-   │  ├─ format.ts
-   │  ├─ merge.ts
-   │  ├─ search.ts
-   │  ├─ share.ts
-   │  ├─ srs.ts
-   │  ├─ storage.ts
-   │  ├─ sync.ts
-   │  ├─ tombstones.ts
-   │  └─ types.ts
-   └─ data/
-      ├─ deckBuilder.ts
-      ├─ decks.ts
-      ├─ librarySnapshot.ts
-      ├─ sharedDeck.ts
-      ├─ positiveAdjectives.ts
-      ├─ emotions1.ts
-      ├─ emotions2.ts
-      └─ __tests__/
-         ├─ deckBuilder.test.ts
-         └─ librarySnapshot.test.ts
+   ├─ components/   HomeView, StudyView, SectionView, PinnedView, Overlays,
+   │                QuizOverlay, SwipeRow, VersionHistory, SharedLinksPanel, Icons
+   ├─ hooks/        useCloudSync, useDailyCard, useDebouncedPersist,
+   │                useMediaQuery, useStudyKeyboard
+   ├─ lib/          sync, syncCoordinator, merge, tombstones, restore, storage,
+   │                share, sharedLinks, srs, quiz, backup, search, …
+   ├─ data/         deck types and builders, snapshot format, starter decks
+   └─ __tests__/    server, sync and Postgres tests (plus __tests__ beside lib/ and data/)
 ```
 
 ## Important Files
@@ -487,7 +464,7 @@ None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything se
 - `src/App.tsx`: Main application UI/state logic (deck browsing, study actions, import flows, keyboard shortcuts, persistence).
 - `src/data/deckBuilder.ts`: Core deck/card types and helpers (slug/id generation, import parsing, raw deck conversion).
 - `src/data/decks.ts`: Library sections plus default selected deck.
-- `src/data/positiveAdjectives.ts` and `src/data/emotions1.ts`: starter deck datasets.
+- `src/data/positiveAdjectives.ts`, `src/data/emotions1.ts` and `src/data/emotions2.ts`: starter deck datasets.
 - `src/lib/merge.ts`: the two-device merge — tombstones, last-writer-wins, preferences.
 - `src/lib/tombstones.ts`: deletion records, their expiry, and the resurrection rule.
 - `src/lib/srs.ts`: the spaced-repetition scheduler and review queue.
@@ -525,5 +502,5 @@ None. `VITE_FLASHCARDS_SYNC_KEY` is no longer read (see Cloud Sync): anything se
 - Known/Remaining and the review schedule are separate systems; a card can be marked known without ever being graded, and vice versa.
 - The home page counts cards due later today, but the study queue only offers what is ready now, so the two numbers can differ within a day.
 - There is no per-day cap on how many new cards a review session introduces.
-- Restoring a backup merges rather than replaces, so it cannot be used to undo an unwanted addition.
+- Restoring a backup file merges rather than replaces, so it cannot undo an unwanted addition. Restoring an **earlier cloud version** (Sync panel) does replace, but needs a connected sync key.
 - No CSV import/export, no duplicate-term detection on import, and no offline/PWA support.
