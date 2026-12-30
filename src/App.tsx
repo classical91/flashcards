@@ -40,6 +40,7 @@ import {
   moveCardsBetweenDecks,
   moveDeckToSection,
   remapProgressCardIds,
+  getDeckUpdatedAt,
   touchCard,
   touchDeck,
   touchProgress,
@@ -62,6 +63,7 @@ import {
   recordCardDeletion,
   recordDeckDeletion,
   recordSectionDeletion,
+  latestCardDeletions,
 } from "./lib/tombstones";
 import {
   buildBackupFileName,
@@ -223,6 +225,7 @@ export default function App() {
   const [starredDeckId, setStarredDeckId] = useState<string | null>(null);
   const [reviewNow, setReviewNow] = useState(() => Date.now());
   const [tombstones, setTombstones] = useState(loadTombstones);
+  const cardDeletions = useMemo(() => latestCardDeletions(tombstones), [tombstones]);
   const [preferencesUpdatedAt, setPreferencesUpdatedAt] = useState(loadPreferencesUpdatedAt);
 
   const actionsMenuRef = useRef<HTMLDivElement>(null);
@@ -1826,6 +1829,7 @@ export default function App() {
           deckProgress={deckProgress}
           pinnedDeckIds={pinnedDeckIds}
           deckLastViewed={deckLastViewed}
+          cardDeletions={cardDeletions}
           deckComposer={deckComposer}
           setDeckComposer={setDeckComposer}
           deckComposerMessage={deckComposerMessage}
@@ -1866,6 +1870,7 @@ export default function App() {
         visibleCards={visibleCards}
         cardPosition={cardPosition}
         pinnedDeckIds={pinnedDeckIds}
+        deckUpdatedAt={getDeckUpdatedAt(selectedDeck, cardDeletions[selectedDeck.id])}
         isDeckEmpty={isDeckEmpty}
         isAutoPlaying={isAutoPlaying}
         setIsAutoPlaying={setIsAutoPlaying}

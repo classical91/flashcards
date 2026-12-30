@@ -5,6 +5,7 @@ import { REVIEW_GRADES, ReviewGrade } from "../lib/srs";
 import { CardImportMode, ViewState } from "../lib/types";
 import { AUTOPLAY_SECONDS_OPTIONS } from "../lib/autoplay";
 import { AI_PROVIDERS, AiProvider } from "../lib/aiExport";
+import { formatLastUpdated } from "../lib/format";
 import { Icon } from "./Icons";
 
 const GRADE_LABELS: Record<ReviewGrade, string> = {
@@ -80,6 +81,8 @@ type StudyViewProps = {
   visibleCards: Flashcard[];
   cardPosition: number;
   pinnedDeckIds: string[];
+  /** When the deck's content last changed; undefined if never edited. */
+  deckUpdatedAt: number | undefined;
   isDeckEmpty: boolean;
   isAutoPlaying: boolean;
   setIsAutoPlaying: Dispatch<SetStateAction<boolean>>;
@@ -182,6 +185,7 @@ export function StudyView({
   visibleCards,
   cardPosition,
   pinnedDeckIds,
+  deckUpdatedAt,
   isDeckEmpty,
   isAutoPlaying,
   setIsAutoPlaying,
@@ -1070,6 +1074,7 @@ export function StudyView({
         )}
 
         <div className="toast" role="status">{toast}</div>
+        <p className="deck-updated">{formatLastUpdated(deckUpdatedAt)}</p>
       </section>
     </div>
   );

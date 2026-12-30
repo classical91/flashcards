@@ -2,8 +2,8 @@ import { Dispatch, SetStateAction, useEffect, useMemo, useState } from "react";
 import { Deck, DeckSection } from "../data/deckBuilder";
 import { DeckProgress } from "../data/librarySnapshot";
 import { DECK_SORT_STORAGE_KEY } from "../lib/constants";
-import { DeckSortMode, countLearnedCards, createDeckProgress, sortDecks } from "../lib/deckUtils";
-import { formatRelativeTime } from "../lib/format";
+import { DeckSortMode, countLearnedCards, createDeckProgress, getDeckUpdatedAt, sortDecks } from "../lib/deckUtils";
+import { formatLastUpdated, formatRelativeTime } from "../lib/format";
 import { loadDeckSortMode, safeSetItem } from "../lib/storage";
 import { DeckComposer, DeckLastViewed, SectionEditor, ViewState } from "../lib/types";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -27,6 +27,8 @@ type SectionViewProps = {
   deckProgress: Record<string, DeckProgress>;
   pinnedDeckIds: string[];
   deckLastViewed: DeckLastViewed;
+  /** When each deck last lost a card, by deck id. */
+  cardDeletions: Record<string, number>;
   deckComposer: DeckComposer | null;
   setDeckComposer: Dispatch<SetStateAction<DeckComposer | null>>;
   deckComposerMessage: string;
@@ -57,6 +59,7 @@ export function SectionView({
   deckProgress,
   pinnedDeckIds,
   deckLastViewed,
+  cardDeletions,
   deckComposer,
   setDeckComposer,
   deckComposerMessage,
@@ -451,6 +454,9 @@ export function SectionView({
                 const total = deck.cards.length;
                 const ratio = total ? learned / total : 0;
                 const lastViewedAt = deckLastViewed[deck.id];
+                const lastUpdated = formatLastUpdated(
+                  getDeckUpdatedAt(deck, cardDeletions[deck.id]),
+                );
                 const isPinned = pinnedDeckIds.includes(deck.id);
                 const isSelected = selection.has(deck.id);
 
@@ -472,6 +478,7 @@ export function SectionView({
                           <span className="deck-card-title-text">{deck.title}</span>
                         </div>
                         <div className="deck-card-subtitle">{deck.subtitle}</div>
+                        <div className="deck-card-updated">{lastUpdated}</div>
                       </div>
                       <div className="deck-card-stats">
                         <span>{total} cards</span>
@@ -514,6 +521,7 @@ export function SectionView({
                           style={{ width: `${ratio * 100}%` }}
                         />
                       </div>
+                      <div className="deck-card-updated">{lastUpdated}</div>
                     </div>
                     <div className="deck-card-stats">
                       <span>{total} cards</span>

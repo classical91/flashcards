@@ -179,6 +179,20 @@ export const touchCard = (card: Flashcard, now = Date.now()): Flashcard => ({
 
 export const touchDeck = (deck: Deck, now = Date.now()): Deck => ({ ...deck, updatedAt: now });
 
+/**
+ * When a deck's content last changed: its own stamp, its newest card's, or the
+ * last time a card left it (see latestCardDeletions), whichever is latest.
+ *
+ * Derived rather than stored, because card edits must not stamp the deck: the
+ * merge would then let them beat a rename made on another device. Undefined
+ * for a deck that has never been edited, such as an untouched starter deck.
+ */
+export const getDeckUpdatedAt = (deck: Deck, lastCardDeletedAt = 0): number | undefined =>
+  deck.cards.reduce(
+    (latest, card) => Math.max(latest, card.updatedAt ?? 0),
+    Math.max(deck.updatedAt ?? 0, lastCardDeletedAt),
+  ) || undefined;
+
 export const touchSection = (section: DeckSection, now = Date.now()): DeckSection => ({
   ...section,
   updatedAt: now,
