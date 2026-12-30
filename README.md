@@ -57,6 +57,9 @@ This repository is a Vite React app with a small Node API server for cloud libra
   itself, and **Unshuffle** puts it back.
 - Search decks _and_ cards from the home page. Card hits open the deck at the
   matching card.
+- See when each deck was last updated, at the bottom of its row on the topic page
+  and at the bottom of its study page. Adding, editing, moving or deleting cards
+  and renaming or moving the deck count as updates; studying does not.
 - Create new decks inside any section.
 - Select several decks at once: on a topic page, press **Select**, tick the
   decks (or use the select-all box), then **Move** them to another topic or

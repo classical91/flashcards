@@ -124,6 +124,19 @@ export const recordCardDeletion = (
   cards: { ...tombstones.cards, [cardTombstoneKey(deckId, cardId)]: deletedAt },
 });
 
+/**
+ * When each deck last had a card deleted or moved out, by deck id. Only as far
+ * back as tombstones are kept.
+ */
+export const latestCardDeletions = (tombstones: Tombstones): Record<string, number> => {
+  const latest: Record<string, number> = {};
+  Object.entries(tombstones.cards).forEach(([key, deletedAt]) => {
+    const deckId = key.slice(0, key.indexOf("::"));
+    if (deletedAt > (latest[deckId] ?? 0)) latest[deckId] = deletedAt;
+  });
+  return latest;
+};
+
 const without = (map: Record<string, number>, ids: Iterable<string>) => {
   const drop = new Set(ids);
   return Object.fromEntries(Object.entries(map).filter(([id]) => !drop.has(id)));

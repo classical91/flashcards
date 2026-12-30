@@ -12,6 +12,12 @@ export const formatRelativeTime = (ts: number): string => {
   return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 };
 
+/** The "last updated" line for a deck; undated decks have no recorded edits. */
+export const formatLastUpdated = (ts: number | undefined): string =>
+  ts === undefined
+    ? "Last updated: no edits recorded"
+    : `Last updated: ${new Date(ts).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
+
 export const isTypingTarget = (target: EventTarget | null) => {
   if (!(target instanceof HTMLElement)) return false;
   return (

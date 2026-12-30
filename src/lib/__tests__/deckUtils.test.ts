@@ -6,6 +6,7 @@ import {
   moveDeckToSection,
   remapProgressCardIds,
   createDeckProgress,
+  getDeckUpdatedAt,
   resetCardsProgress,
   resetDeckProgress,
   shuffleCards,
@@ -14,10 +15,29 @@ import {
   sortSections,
   toggleStarredCard,
 } from "../deckUtils";
+import { emptyTombstones, latestCardDeletions, recordCardDeletion } from "../tombstones";
 
 const decks = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
 
 const ids = (list: { id: string }[]) => list.map((deck) => deck.id);
+
+describe("getDeckUpdatedAt", () => {
+  const card = (id: string, updatedAt?: number) => ({ id, term: id, definition: id, updatedAt });
+  const deck = { id: "d", title: "D", subtitle: "", cards: [card("a"), card("b", 200)] };
+
+  it("takes the latest of the deck, its cards and its deletions", () => {
+    expect(getDeckUpdatedAt({ ...deck, updatedAt: 100 })).toBe(200);
+    expect(getDeckUpdatedAt({ ...deck, updatedAt: 300 })).toBe(300);
+    let tombstones = recordCardDeletion(emptyTombstones(), "d", "x", 500);
+    tombstones = recordCardDeletion(tombstones, "d", "y", 400);
+    tombstones = recordCardDeletion(tombstones, "other", "z", 900);
+    expect(getDeckUpdatedAt(deck, latestCardDeletions(tombstones).d)).toBe(500);
+  });
+
+  it("is undefined when nothing was ever edited", () => {
+    expect(getDeckUpdatedAt({ ...deck, cards: [card("a")] })).toBeUndefined();
+  });
+});
 
 describe("sortDecks", () => {
   const titled = [

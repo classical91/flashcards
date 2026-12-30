@@ -1220,6 +1220,12 @@ button {
   margin-bottom: 6px;
 }
 
+.deck-card-updated {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .deck-card-stats {
   display: flex;
   align-items: center;
@@ -2007,6 +2013,14 @@ button {
   color: var(--muted);
   font-size: 11px;
   padding-top: 2px;
+}
+
+.deck-updated {
+  width: 100%;
+  margin: 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 /* ── Empty / state cards ──────────────────────────────────────────────────── */
